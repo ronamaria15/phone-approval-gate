@@ -7,36 +7,44 @@ export interface DecisionResult {
   message: string;
 }
 
-// Pure handler: takes the query parameters from a button link and applies the
-// decision only if the signature checks out and the request is still pending.
+// Pure handler: applies a decision only if the signature checks out and the
+// request is still pending. Every rejection that can be tied to a request is
+// written to the audit log.
 export function handleDecision(
   store: ApprovalStore,
   secret: string,
   params: URLSearchParams,
+  approverId: string,
 ): DecisionResult {
   const requestId = params.get("request") ?? "";
   const decision = params.get("decision") ?? "";
   const expires = Number(params.get("expires"));
   const sig = params.get("sig") ?? "";
+  const reject = (status: number, message: string): DecisionResult => {
+    if (store.get(requestId)) {
+      store.logEvent(requestId, null, "rejected", { reason: message });
+    }
+    return { status, message };
+  };
 
   if (decision !== "approved" && decision !== "denied") {
-    return { status: 400, message: "unknown decision" };
+    return reject(400, "unknown decision");
   }
   if (!Number.isFinite(expires) || !verifyDecision(secret, requestId, decision, expires, sig)) {
-    return { status: 403, message: "invalid signature" };
+    return reject(403, "invalid signature");
   }
   const req = store.get(requestId);
   if (!req) return { status: 404, message: "unknown request" };
   if (store.effectiveStatus(req) !== "pending") {
-    return { status: 409, message: `already ${store.effectiveStatus(req)}` };
+    return reject(409, `already ${store.effectiveStatus(req)}`);
   }
-  if (!store.decide(requestId, decision)) {
-    return { status: 409, message: "could not record decision" };
+  if (!store.decide(requestId, decision, approverId)) {
+    return reject(409, "could not record decision");
   }
   return { status: 200, message: `recorded: ${decision}` };
 }
 
-export function createWebhookServer(store: ApprovalStore, secret: string): Server {
+export function createWebhookServer(store: ApprovalStore, secret: string, approverId: string): Server {
   return createServer((req: IncomingMessage, res: ServerResponse) => {
     const url = new URL(req.url ?? "/", "http://localhost");
     // Decisions are POSTed by ntfy's action buttons. Reject anything else.
@@ -44,7 +52,7 @@ export function createWebhookServer(store: ApprovalStore, secret: string): Serve
       res.writeHead(404).end("not found");
       return;
     }
-    const result = handleDecision(store, secret, url.searchParams);
+    const result = handleDecision(store, secret, url.searchParams, approverId);
     res.writeHead(result.status, { "Content-Type": "text/plain" }).end(result.message);
   });
 }

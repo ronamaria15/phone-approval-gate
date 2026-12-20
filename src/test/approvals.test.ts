@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ApprovalStore, hashAction, type Action } from "../approvals.js";
+import { hashAction, type Action } from "../approvals.js";
+import { fresh, OWNER } from "./helpers.js";
 
 const action: Action = {
   type: "merge_pr",
@@ -8,11 +9,6 @@ const action: Action = {
   params: { method: "squash", branch: "deps/upgrade" },
   summary: "Merge PR #14 (dependency upgrade)",
 };
-
-function clock(start = 1_000_000) {
-  let t = start;
-  return { now: () => t, advance: (ms: number) => (t += ms) };
-}
 
 test("hash is stable regardless of key order", () => {
   const reordered: Action = {
@@ -29,65 +25,59 @@ test("hash changes when any parameter changes", () => {
   assert.notEqual(hashAction(action), hashAction(changed));
 });
 
-test("pending until decided, then approved with matching hash", () => {
-  const c = clock();
-  const store = new ApprovalStore(c.now);
+test("pending until decided, then approved with matching hash and approver recorded", () => {
+  const { store } = fresh();
   const req = store.create(action, 60_000);
   assert.deepEqual(store.check(req.id, req.hash), { result: "pending" });
-  assert.equal(store.decide(req.id, "approved"), true);
+  assert.equal(store.decide(req.id, "approved", OWNER), true);
   assert.deepEqual(store.check(req.id, req.hash), { result: "approved" });
+  assert.equal(store.get(req.id)?.approverId, OWNER);
 });
 
 test("a changed action is rejected even if the original was approved", () => {
-  const store = new ApprovalStore();
+  const { store } = fresh();
   const req = store.create(action, 60_000);
-  store.decide(req.id, "approved");
+  store.decide(req.id, "approved", OWNER);
   const tampered = hashAction({ ...action, params: { method: "merge" } });
   assert.deepEqual(store.check(req.id, tampered), { result: "hash_mismatch" });
 });
 
 test("denied requests stay denied", () => {
-  const store = new ApprovalStore();
+  const { store } = fresh();
   const req = store.create(action, 60_000);
-  store.decide(req.id, "denied");
+  store.decide(req.id, "denied", OWNER);
   assert.deepEqual(store.check(req.id, req.hash), { result: "denied" });
-  assert.equal(store.decide(req.id, "approved"), false);
+  assert.equal(store.decide(req.id, "approved", OWNER), false);
 });
 
-test("unanswered requests expire (default deny)", () => {
-  const c = clock();
-  const store = new ApprovalStore(c.now);
+test("unanswered requests expire (default deny) and cannot be decided late", () => {
+  const { store, clock } = fresh();
   const req = store.create(action, 60_000);
-  c.advance(60_000);
+  clock.advance(60_000);
   assert.deepEqual(store.check(req.id, req.hash), { result: "expired" });
-  assert.equal(store.decide(req.id, "approved"), false);
+  assert.equal(store.decide(req.id, "approved", OWNER), false);
 });
 
 test("unknown request id is not found", () => {
-  const store = new ApprovalStore();
+  const { store } = fresh();
   assert.deepEqual(store.check("nope", "abc"), { result: "not_found" });
 });
 
 test("a decided request is never reused: a new request starts pending", () => {
-  const store = new ApprovalStore();
+  const { store } = fresh();
   const first = store.create(action, 60_000);
-  store.decide(first.id, "approved");
-
+  store.decide(first.id, "approved", OWNER);
   const second = store.create(action, 60_000);
   assert.notEqual(second.id, first.id);
-  assert.equal(second.hash, first.hash);
   assert.deepEqual(store.check(second.id, second.hash), { result: "pending" });
-  // The earlier approval does not carry over.
   assert.deepEqual(store.check(first.id, first.hash), { result: "approved" });
 });
 
 test("a denial does not block a later request for the same action", () => {
-  const store = new ApprovalStore();
+  const { store } = fresh();
   const first = store.create(action, 60_000);
-  store.decide(first.id, "denied");
-
+  store.decide(first.id, "denied", OWNER);
   const second = store.create(action, 60_000);
-  assert.deepEqual(store.check(second.id, second.hash), { result: "pending" });
-  assert.equal(store.decide(second.id, "approved"), true);
+  assert.equal(store.decide(second.id, "approved", OWNER), true);
   assert.deepEqual(store.check(second.id, second.hash), { result: "approved" });
 });

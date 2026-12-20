@@ -53,7 +53,8 @@ Ordered from what we'll build first to what we're aiming for.
 
 - **Phase 1, step 1 (done):** the core rules, the MCP tools, and tests.
 - **Phase 1, step 2 (done in code, not yet tested on a real phone):** ntfy notifications with Approve and Deny buttons, a signed webhook that records the decision, and idempotency keys for retries (ADR 0002).
-- **Next:** test the phone flow through a tunnel, then persist requests and decisions to SQLite.
+- **Phase 1, step 3 (done in code):** SQLite persistence, an append-only audit log, and a `users` table so every decision names its approver (ADR 0003).
+- **Next:** single-use approvals and an executor check (ADR 0004), then hosting so the phone buttons work from anywhere.
 
 ## Configuration
 
@@ -67,6 +68,9 @@ The server reads configuration from environment variables. Nothing secret is sto
 | `NTFY_SERVER` | no | Defaults to `https://ntfy.sh` |
 | `NTFY_TOKEN` | no | Access token for a private ntfy server |
 | `WEBHOOK_PORT` | no | Defaults to `8787`, bound to 127.0.0.1 |
+| `DB_PATH` | no | SQLite file for requests and the audit log. Defaults to `./approvals.db` |
+| `OWNER_ID` | no | Id of the approver, recorded on every decision. Defaults to `owner` |
+| `OWNER_NAME` | no | Display name for the approver. Defaults to `Owner` |
 
 Without `NTFY_TOPIC`, approvals are still created, but no phone notification is sent.
 

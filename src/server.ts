@@ -2,6 +2,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { ApprovalStore } from "./approvals.js";
+import { openDatabase } from "./db.js";
 import { NtfyNotifier, type Notifier, type NtfyConfig } from "./notify.js";
 import { createWebhookServer } from "./webhook.js";
 
@@ -35,7 +36,11 @@ if (env.NTFY_TOPIC) {
   log("NTFY_TOPIC not set: approvals will be created but no phone notification is sent.");
 }
 
-const store = new ApprovalStore();
+// The owner is the only approver for now (ADR 0003). Their id is recorded on
+// every decision made through the phone buttons.
+const ownerId = env.OWNER_ID ?? "owner";
+const db = openDatabase(env.DB_PATH ?? "./approvals.db", ownerId, env.OWNER_NAME ?? "Owner");
+const store = new ApprovalStore(db);
 const DEFAULT_TTL_MINUTES = 30;
 
 const server = new McpServer({ name: "phone-agent-gate", version: "0.2.0" });
@@ -81,6 +86,7 @@ server.registerTool(
       } catch (err) {
         log(`notification failed for ${request.id}: ${(err as Error).message}`);
       }
+      store.logEvent(request.id, null, "notified", { ok: notificationSent });
     }
     log(`${reused ? "reused" : "requested"} ${request.id} (${type} ${target})`);
 
@@ -119,7 +125,7 @@ server.registerTool(
 
 // The phone's button presses arrive here. Runs alongside the MCP stdio server.
 const port = Number(env.WEBHOOK_PORT ?? 8787);
-createWebhookServer(store, secret).listen(port, "127.0.0.1", () => {
+createWebhookServer(store, secret, ownerId).listen(port, "127.0.0.1", () => {
   log(`webhook listening on 127.0.0.1:${port}`);
 });
 

@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import type { DatabaseSync } from "node:sqlite";
 
 // An action is structured data, not free text. The agent describes exactly
 // what it wants to do; the approval is bound to that exact description.
@@ -19,8 +20,9 @@ export interface ApprovalRequest {
   createdAt: number;
   expiresAt: number;
   decidedAt?: number;
+  decidedVia?: string;
+  approverId?: string;
 }
-
 
 export type CheckResult =
   | { result: "approved" }
@@ -46,53 +48,97 @@ export function hashAction(action: Action): string {
   return createHash("sha256").update(canonical(action)).digest("hex");
 }
 
+interface RequestRow {
+  id: string;
+  action_type: string;
+  target: string;
+  params_json: string;
+  summary: string;
+  hash: string;
+  status: "pending" | "approved" | "denied";
+  created_at: number;
+  expires_at: number;
+  decided_at: number | null;
+  decided_via: string | null;
+  approver_id: string | null;
+}
+
+function toRequest(row: RequestRow): ApprovalRequest {
+  return {
+    id: row.id,
+    action: {
+      type: row.action_type,
+      target: row.target,
+      params: JSON.parse(row.params_json),
+      summary: row.summary,
+    },
+    hash: row.hash,
+    status: row.status,
+    createdAt: row.created_at,
+    expiresAt: row.expires_at,
+    decidedAt: row.decided_at ?? undefined,
+    decidedVia: row.decided_via ?? undefined,
+    approverId: row.approver_id ?? undefined,
+  };
+}
+
 export class ApprovalStore {
-  private requests = new Map<string, ApprovalRequest>();
-  private keys = new Map<string, string>(); // idempotency key -> request id
+  constructor(private db: DatabaseSync, private now: () => number = Date.now) {}
 
-  constructor(private now: () => number = Date.now) {}
+  // Writes one audit row. Only ever inserts; the database forbids updates and deletes.
+  logEvent(requestId: string, actorId: string | null, event: string, detail?: unknown): void {
+    this.db
+      .prepare("INSERT INTO events (request_id, actor_id, event, detail_json, at) VALUES (?, ?, ?, ?, ?)")
+      .run(requestId, actorId, event, detail === undefined ? null : JSON.stringify(detail), this.now());
+  }
 
-  create(action: Action, ttlMs: number): ApprovalRequest {
+  create(action: Action, ttlMs: number, idempotencyKey: string | null = null): ApprovalRequest {
     const createdAt = this.now();
-    const request: ApprovalRequest = {
-      id: randomUUID(),
-      action,
-      hash: hashAction(action),
-      status: "pending",
-      createdAt,
-      expiresAt: createdAt + ttlMs,
-    };
-    this.requests.set(request.id, request);
-    return request;
+    const id = randomUUID();
+    const hash = hashAction(action);
+    this.db
+      .prepare(`INSERT INTO requests
+        (id, action_type, target, params_json, summary, hash, idempotency_key, status, created_at, expires_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`)
+      .run(id, action.type, action.target, canonical(action.params), action.summary, hash,
+        idempotencyKey, createdAt, createdAt + ttlMs);
+    this.logEvent(id, null, "requested", { type: action.type, target: action.target, idempotency_key: idempotencyKey });
+    return this.get(id)!;
   }
 
   // ADR 0002: the same key and action returns the existing request, so a
   // retry does not create a second question. A key reused for a different
   // action is rejected, never silently matched to the wrong request.
   createWithKey(action: Action, ttlMs: number, key: string): { request: ApprovalRequest; reused: boolean } {
-    const existingId = this.keys.get(key);
-    if (existingId) {
-      const existing = this.requests.get(existingId)!;
-      if (existing.hash !== hashAction(action)) {
+    const row = this.db
+      .prepare("SELECT * FROM requests WHERE idempotency_key = ?")
+      .get(key) as RequestRow | undefined;
+    if (row) {
+      if (row.hash !== hashAction(action)) {
         throw new Error("idempotency_key already used for a different action");
       }
-      return { request: existing, reused: true };
+      this.logEvent(row.id, null, "reused", { idempotency_key: key });
+      return { request: toRequest(row), reused: true };
     }
-    const request = this.create(action, ttlMs);
-    this.keys.set(key, request.id);
-    return { request, reused: false };
+    return { request: this.create(action, ttlMs, key), reused: false };
   }
 
   get(id: string): ApprovalRequest | undefined {
-    return this.requests.get(id);
+    const row = this.db.prepare("SELECT * FROM requests WHERE id = ?").get(id) as RequestRow | undefined;
+    return row ? toRequest(row) : undefined;
   }
 
-  // Only a pending request can be decided, and only before it expires.
-  decide(id: string, decision: "approved" | "denied"): boolean {
-    const req = this.requests.get(id);
-    if (!req || this.effectiveStatus(req) !== "pending") return false;
-    req.status = decision;
-    req.decidedAt = this.now();
+  // Only a pending, unexpired request can be decided. The WHERE clause and the
+  // trigger both enforce this, so a second decision changes nothing.
+  decide(id: string, decision: "approved" | "denied", approverId: string, via = "phone"): boolean {
+    const now = this.now();
+    const result = this.db
+      .prepare(`UPDATE requests
+        SET status = ?, decided_at = ?, decided_via = ?, approver_id = ?
+        WHERE id = ? AND status = 'pending' AND expires_at > ?`)
+      .run(decision, now, via, approverId, id, now);
+    if (result.changes !== 1) return false;
+    this.logEvent(id, approverId, "decided", { decision, via });
     return true;
   }
 
@@ -106,10 +152,19 @@ export class ApprovalStore {
   // The executor calls this with the hash of the action it is about to run.
   // Approval only counts if the hash matches what was approved.
   check(id: string, hash: string): CheckResult {
-    const req = this.requests.get(id);
+    const req = this.get(id);
     if (!req) return { result: "not_found" };
-    if (req.hash !== hash) return { result: "hash_mismatch" };
-    const status = this.effectiveStatus(req);
-    return { result: status === "approved" ? "approved" : status === "denied" ? "denied" : status === "expired" ? "expired" : "pending" };
+    const outcome: CheckResult =
+      req.hash !== hash
+        ? { result: "hash_mismatch" }
+        : (() => {
+            const status = this.effectiveStatus(req);
+            if (status === "approved") return { result: "approved" };
+            if (status === "denied") return { result: "denied" };
+            if (status === "expired") return { result: "expired" };
+            return { result: "pending" };
+          })();
+    this.logEvent(id, null, "checked", outcome);
+    return outcome;
   }
 }
