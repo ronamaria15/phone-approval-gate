@@ -67,3 +67,27 @@ test("unknown request id is not found", () => {
   const store = new ApprovalStore();
   assert.deepEqual(store.check("nope", "abc"), { result: "not_found" });
 });
+
+test("a decided request is never reused: a new request starts pending", () => {
+  const store = new ApprovalStore();
+  const first = store.create(action, 60_000);
+  store.decide(first.id, "approved");
+
+  const second = store.create(action, 60_000);
+  assert.notEqual(second.id, first.id);
+  assert.equal(second.hash, first.hash);
+  assert.deepEqual(store.check(second.id, second.hash), { result: "pending" });
+  // The earlier approval does not carry over.
+  assert.deepEqual(store.check(first.id, first.hash), { result: "approved" });
+});
+
+test("a denial does not block a later request for the same action", () => {
+  const store = new ApprovalStore();
+  const first = store.create(action, 60_000);
+  store.decide(first.id, "denied");
+
+  const second = store.create(action, 60_000);
+  assert.deepEqual(store.check(second.id, second.hash), { result: "pending" });
+  assert.equal(store.decide(second.id, "approved"), true);
+  assert.deepEqual(store.check(second.id, second.hash), { result: "approved" });
+});
