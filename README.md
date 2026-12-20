@@ -1,1 +1,75 @@
 # phone-agent-gate
+
+A phone-based approval gate for AI agents. An agent describes an action it wants to take, your phone gets a notification with the exact details, and the action runs only if you approve that exact version of it.
+
+This is a teaching project. Each phase is built to teach one core idea, and each phase's notes explain why it's built the way it is.
+
+## The idea in one paragraph
+
+Agents will increasingly act on our behalf: merging code, spending money, sending messages, changing infrastructure. Asking "are you sure?" inside the agent's own terminal is not enough, because the agent can skip the question, and the person may not be at the keyboard. This project moves the decision outside the agent, to a channel the agent can't control, and makes the approval specific to one exact action.
+
+## Principles
+
+1. **Approvals bind to exact actions.** An approval covers a hash of the action's parameters. Change one parameter and the approval is void.
+2. **The executor enforces the gate, not the model.** A tool the agent can ignore is advice. The thing that actually performs the action must check approval first.
+3. **Default deny.** No answer, an unknown action, or a timeout all mean "no."
+4. **Every decision is recorded.** What was requested, what was decided, by whom, and when.
+5. **Structured actions, not free text.** Approval is about data the executor will use, with a human-readable summary for the phone.
+
+## Use cases
+
+Ordered from what we'll build first to what we're aiming for.
+
+### Phase 1: Local approval loop (in progress)
+- **Gate a single action from a local agent.** Claude Code asks to run a deploy script. You approve on your phone, and the script runs only with that approval.
+- **Learn the trust model.** Show what happens when the agent changes parameters after approval (it's rejected), and when you ignore the request (it expires).
+
+### Phase 2: Phone notifications
+- **Approve from anywhere.** An agent working at your desk asks for approval while you're in another room or on a train. You tap Approve on the lock screen.
+- **Approve with context.** The notification shows a one-line summary and the key parameters, so you can decide in five seconds.
+
+### Phase 3: Unattended agents
+- **Nightly dependency upgrades.** A scheduled GitHub Action upgrades dependencies, runs the tests, and opens a PR. Routine steps run unattended, and merging waits for your approval the next morning.
+- **Overnight research or refactoring.** A cloud agent works through a backlog overnight, pausing only when it wants to take an irreversible step.
+- **Deadline-safe defaults.** If you don't respond before a set time, the agent stops and leaves a summary instead of guessing.
+
+### Phase 4: Multiple agents, multiple actions
+- **Many action types, one gate.** Merge a PR, publish a package, delete a branch, rotate a secret, and send an email all go through the same approval system, each with its own executor and rules.
+- **Policy rules.** Some actions never need approval (read-only, reversible), some always do, and some need approval only above a threshold, such as a spend limit or a number of files changed.
+- **Parallel approvals.** Several agents ask at once, and the phone shows a prioritized queue.
+
+### Phase 5: Team and production use
+- **Second-person sign-off.** Production deploys need two approvals, from two different people, with the requester unable to approve their own request.
+- **Audit trail.** A searchable history of every agent action, its approval, and the context it was approved in, for compliance and incident reviews.
+- **Policy as code.** Approval rules live in version control, reviewed like any other change.
+- **Revocation.** Revoke an agent's approval rights instantly, or disable an action type across the whole system.
+
+### Stretch goals
+- **Approve by voice or watch.** A short spoken summary and a yes or no from a smartwatch.
+- **Self-serve agent onboarding.** A new agent registers, gets a scoped set of allowed actions, and its approvals are visible on a dashboard.
+- **Anomaly alerts.** The gate notices unusual patterns, such as an agent asking for many approvals at 3am, and escalates.
+
+## Current status
+
+Phase 1, step 1 is done: the core rules and the MCP tools, with tests. Next is step 2, phone notifications through ntfy, with a signed webhook that records your decision.
+
+## Running the tests
+
+```bash
+npm install
+npm test
+```
+
+## Architecture (planned)
+
+```
+Agent (Claude Code / GitHub Action)
+   |  MCP tools: request_approval, check_approval
+   v
+Approval server  ----push---->  ntfy  ----->  Phone (Approve / Deny buttons)
+   ^                                              |
+   |_____________ signed webhook <________________|
+   |
+   v
+Executor (checks approval hash before acting)
+```
