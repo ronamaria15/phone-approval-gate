@@ -51,7 +51,24 @@ Ordered from what we'll build first to what we're aiming for.
 
 ## Current status
 
-Phase 1, step 1 is done: the core rules and the MCP tools, with tests. Next is step 2, phone notifications through ntfy, with a signed webhook that records your decision.
+- **Phase 1, step 1 (done):** the core rules, the MCP tools, and tests.
+- **Phase 1, step 2 (done in code, not yet tested on a real phone):** ntfy notifications with Approve and Deny buttons, a signed webhook that records the decision, and idempotency keys for retries (ADR 0002).
+- **Next:** test the phone flow through a tunnel, then persist requests and decisions to SQLite.
+
+## Configuration
+
+The server reads configuration from environment variables. Nothing secret is stored in code.
+
+| Variable | Required | Purpose |
+|---|---|---|
+| `WEBHOOK_SECRET` | yes, 32+ chars | Signs the Approve and Deny links |
+| `NTFY_TOPIC` | for phone alerts | Unguessable topic name your phone subscribes to |
+| `PUBLIC_BASE_URL` | with `NTFY_TOPIC` | Public HTTPS address the phone reaches, e.g. a tunnel URL |
+| `NTFY_SERVER` | no | Defaults to `https://ntfy.sh` |
+| `NTFY_TOKEN` | no | Access token for a private ntfy server |
+| `WEBHOOK_PORT` | no | Defaults to `8787`, bound to 127.0.0.1 |
+
+Without `NTFY_TOPIC`, approvals are still created, but no phone notification is sent.
 
 ## Running the tests
 

@@ -48,6 +48,7 @@ export function hashAction(action: Action): string {
 
 export class ApprovalStore {
   private requests = new Map<string, ApprovalRequest>();
+  private keys = new Map<string, string>(); // idempotency key -> request id
 
   constructor(private now: () => number = Date.now) {}
 
@@ -63,6 +64,23 @@ export class ApprovalStore {
     };
     this.requests.set(request.id, request);
     return request;
+  }
+
+  // ADR 0002: the same key and action returns the existing request, so a
+  // retry does not create a second question. A key reused for a different
+  // action is rejected, never silently matched to the wrong request.
+  createWithKey(action: Action, ttlMs: number, key: string): { request: ApprovalRequest; reused: boolean } {
+    const existingId = this.keys.get(key);
+    if (existingId) {
+      const existing = this.requests.get(existingId)!;
+      if (existing.hash !== hashAction(action)) {
+        throw new Error("idempotency_key already used for a different action");
+      }
+      return { request: existing, reused: true };
+    }
+    const request = this.create(action, ttlMs);
+    this.keys.set(key, request.id);
+    return { request, reused: false };
   }
 
   get(id: string): ApprovalRequest | undefined {
