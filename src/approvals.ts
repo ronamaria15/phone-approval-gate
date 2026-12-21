@@ -22,7 +22,12 @@ export interface ApprovalRequest {
   decidedAt?: number;
   decidedVia?: string;
   approverId?: string;
+  consumedAt?: number;
 }
+
+export type ConsumeResult =
+  | { result: "consumed" }
+  | { result: "refused"; reason: "not_found" | "hash_mismatch" | "not_approved" | "already_consumed" | "expired" };
 
 export type CheckResult =
   | { result: "approved" }
@@ -61,6 +66,7 @@ interface RequestRow {
   decided_at: number | null;
   decided_via: string | null;
   approver_id: string | null;
+  consumed_at: number | null;
 }
 
 function toRequest(row: RequestRow): ApprovalRequest {
@@ -79,7 +85,16 @@ function toRequest(row: RequestRow): ApprovalRequest {
     decidedAt: row.decided_at ?? undefined,
     decidedVia: row.decided_via ?? undefined,
     approverId: row.approver_id ?? undefined,
+    consumedAt: row.consumed_at ?? undefined,
   };
+}
+
+function refusalReason(row: RequestRow, hash: string, now: number) {
+  if (row.hash !== hash) return "hash_mismatch" as const;
+  if (row.consumed_at !== null) return "already_consumed" as const;
+  if (row.status !== "approved") return "not_approved" as const;
+  if (row.expires_at <= now) return "expired" as const;
+  return "not_approved" as const;
 }
 
 export class ApprovalStore {
@@ -140,6 +155,29 @@ export class ApprovalStore {
     if (result.changes !== 1) return false;
     this.logEvent(id, approverId, "decided", { decision, via });
     return true;
+  }
+
+  // ADR 0004: spend an approval. Succeeds at most once per request; the
+  // WHERE clause and the trigger both guard against a second use.
+  consume(id: string, hash: string): ConsumeResult {
+    const now = this.now();
+    const row = this.db.prepare("SELECT * FROM requests WHERE id = ?").get(id) as RequestRow | undefined;
+    if (!row) return { result: "refused", reason: "not_found" };
+
+    const result = this.db
+      .prepare(`UPDATE requests SET consumed_at = ?
+        WHERE id = ? AND hash = ? AND status = 'approved'
+          AND consumed_at IS NULL AND expires_at > ?`)
+      .run(now, id, hash, now);
+
+    if (result.changes === 1) {
+      this.logEvent(id, null, "consumed", { hash });
+      return { result: "consumed" };
+    }
+
+    const reason = refusalReason(row, hash, now);
+    this.logEvent(id, null, "refused", { reason });
+    return { result: "refused", reason };
   }
 
   // The status the outside world should see. Expiry is computed from time,
