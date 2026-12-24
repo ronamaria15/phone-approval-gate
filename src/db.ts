@@ -1,6 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
 // Opens the database and applies the schema once, tracked by user_version.
 // Foreign keys are enforced; the audit log is protected by triggers.
@@ -56,7 +56,22 @@ export function openDatabase(path: string, ownerId: string, ownerName: string): 
       BEGIN
         SELECT RAISE(ABORT, 'audit log is append-only');
       END;
-      PRAGMA user_version = ${SCHEMA_VERSION};
+      PRAGMA user_version = 1;
+      COMMIT;
+    `);
+  }
+  if (user_version < 2) {
+    // ADR 0004: an approval is spent once. The trigger makes that permanent.
+    db.exec(`
+      BEGIN;
+      ALTER TABLE requests ADD COLUMN consumed_at INTEGER;
+      CREATE TRIGGER requests_consumed_once
+      BEFORE UPDATE OF consumed_at ON requests
+      WHEN OLD.consumed_at IS NOT NULL
+      BEGIN
+        SELECT RAISE(ABORT, 'approval already used');
+      END;
+      PRAGMA user_version = 2;
       COMMIT;
     `);
   }

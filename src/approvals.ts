@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import { MAX_COMMAND_LENGTH, commandOf, describeCommand } from "./command.js";
 
 // An action is structured data, not free text. The agent describes exactly
 // what it wants to do; the approval is bound to that exact description.
@@ -22,7 +23,12 @@ export interface ApprovalRequest {
   decidedAt?: number;
   decidedVia?: string;
   approverId?: string;
+  consumedAt?: number;
 }
+
+export type ConsumeResult =
+  | { result: "consumed" }
+  | { result: "refused"; reason: "not_found" | "hash_mismatch" | "not_approved" | "already_consumed" | "expired" };
 
 export type CheckResult =
   | { result: "approved" }
@@ -61,6 +67,7 @@ interface RequestRow {
   decided_at: number | null;
   decided_via: string | null;
   approver_id: string | null;
+  consumed_at: number | null;
 }
 
 function toRequest(row: RequestRow): ApprovalRequest {
@@ -79,7 +86,16 @@ function toRequest(row: RequestRow): ApprovalRequest {
     decidedAt: row.decided_at ?? undefined,
     decidedVia: row.decided_via ?? undefined,
     approverId: row.approver_id ?? undefined,
+    consumedAt: row.consumed_at ?? undefined,
   };
+}
+
+function refusalReason(row: RequestRow, hash: string, now: number) {
+  if (row.hash !== hash) return "hash_mismatch" as const;
+  if (row.consumed_at !== null) return "already_consumed" as const;
+  if (row.status !== "approved") return "not_approved" as const;
+  if (row.expires_at <= now) return "expired" as const;
+  return "not_approved" as const;
 }
 
 export class ApprovalStore {
@@ -93,6 +109,10 @@ export class ApprovalStore {
   }
 
   create(action: Action, ttlMs: number, idempotencyKey: string | null = null): ApprovalRequest {
+    const command = commandOf(action.params); // throws if malformed
+    if (command && describeCommand(command).length > MAX_COMMAND_LENGTH) {
+      throw new Error("command is too long to show in full on the phone; put it in a script");
+    }
     const createdAt = this.now();
     const id = randomUUID();
     const hash = hashAction(action);
@@ -140,6 +160,29 @@ export class ApprovalStore {
     if (result.changes !== 1) return false;
     this.logEvent(id, approverId, "decided", { decision, via });
     return true;
+  }
+
+  // ADR 0004: spend an approval. Succeeds at most once per request; the
+  // WHERE clause and the trigger both guard against a second use.
+  consume(id: string, hash: string): ConsumeResult {
+    const now = this.now();
+    const row = this.db.prepare("SELECT * FROM requests WHERE id = ?").get(id) as RequestRow | undefined;
+    if (!row) return { result: "refused", reason: "not_found" };
+
+    const result = this.db
+      .prepare(`UPDATE requests SET consumed_at = ?
+        WHERE id = ? AND hash = ? AND status = 'approved'
+          AND consumed_at IS NULL AND expires_at > ?`)
+      .run(now, id, hash, now);
+
+    if (result.changes === 1) {
+      this.logEvent(id, null, "consumed", { hash });
+      return { result: "consumed" };
+    }
+
+    const reason = refusalReason(row, hash, now);
+    this.logEvent(id, null, "refused", { reason });
+    return { result: "refused", reason };
   }
 
   // The status the outside world should see. Expiry is computed from time,

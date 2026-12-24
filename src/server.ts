@@ -53,7 +53,7 @@ server.registerTool(
     inputSchema: {
       type: z.string().describe("Action type, e.g. merge_pr"),
       target: z.string().describe("What the action applies to, e.g. owner/repo#14"),
-      params: z.record(z.string(), z.unknown()).describe("Exact parameters the executor will use"),
+      params: z.record(z.string(), z.unknown()).describe('Exact parameters the executor will use. To run a command: {"command": "npm", "args": ["publish"]}. The executor runs exactly this, without a shell; actions without a command cannot be run by it.'),
       summary: z.string().max(200).describe("One line the owner reads on their phone"),
       ttl_minutes: z.number().int().min(1).max(24 * 60).optional().describe("How long the approval stays valid"),
       idempotency_key: z.string().min(8).max(128).optional().describe("Stable key for one logical attempt, e.g. a UUID kept across retries"),

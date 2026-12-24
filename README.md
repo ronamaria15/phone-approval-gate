@@ -54,7 +54,18 @@ Ordered from what we'll build first to what we're aiming for.
 - **Phase 1, step 1 (done):** the core rules, the MCP tools, and tests.
 - **Phase 1, step 2 (done in code, not yet tested on a real phone):** ntfy notifications with Approve and Deny buttons, a signed webhook that records the decision, and idempotency keys for retries (ADR 0002).
 - **Phase 1, step 3 (done in code):** SQLite persistence, an append-only audit log, and a `users` table so every decision names its approver (ADR 0003).
-- **Next:** single-use approvals and an executor check (ADR 0004), then hosting so the phone buttons work from anywhere.
+- **Phase 1, step 4 (done in code):** single-use approvals and an executor that runs an action only with a valid, unused approval (ADR 0004).
+- **Next:** hosting so the phone buttons work from anywhere, then the first real gated action from a GitHub Action.
+
+## Running a gated action
+
+```bash
+node dist/execute.js --request <request_id> --hash <hash>
+```
+
+The command is part of the approval, as `params: {"command": "npm", "args": ["publish"]}`. The executor runs exactly that, without a shell, and does not accept a command from its caller. Your phone shows the same command above the agent's own summary.
+
+It runs only if the approval is approved, unexpired, unused, and matches the hash. Otherwise it's refused with exit code 2, and nothing runs.
 
 ## Configuration
 

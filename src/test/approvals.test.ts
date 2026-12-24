@@ -81,3 +81,25 @@ test("a denial does not block a later request for the same action", () => {
   assert.equal(store.decide(second.id, "approved", OWNER), true);
   assert.deepEqual(store.check(second.id, second.hash), { result: "approved" });
 });
+
+test("a malformed command is rejected before anyone is asked", () => {
+  const { store } = fresh();
+  const bad: Record<string, unknown>[] = [
+    { command: "" },
+    { command: 5, args: [] },
+    { command: "echo" },
+    { command: "echo", args: "hi" },
+    { command: "echo", args: [1] },
+    { args: ["hi"] },
+    { command: "echo", args: ["a\0b"] },
+  ];
+  for (const params of bad) {
+    assert.throws(() => store.create({ type: "run", target: "t", params, summary: "s" }, 60_000), /command/, JSON.stringify(params));
+  }
+});
+
+test("a command too long to show in full on the phone is rejected", () => {
+  const { store } = fresh();
+  const params = { command: "echo", args: ["x".repeat(2000)] };
+  assert.throws(() => store.create({ type: "run", target: "t", params, summary: "s" }, 60_000), /too long/);
+});

@@ -1,4 +1,5 @@
 import type { ApprovalRequest } from "./approvals.js";
+import { commandOf, describeCommand } from "./command.js";
 import { signDecision } from "./sign.js";
 
 export interface NtfyConfig {
@@ -20,13 +21,22 @@ export function decisionUrl(cfg: NtfyConfig, request: ApprovalRequest, decision:
   return `${cfg.publicBaseUrl}/decide?${params.toString()}`;
 }
 
+// Text the agent wrote, held to one short line so it cannot imitate other lines.
+const oneLine = (text: string) => text.replace(/\s+/g, " ").trim().slice(0, 200);
+
 // Builds the ntfy JSON publish body, including Approve and Deny action buttons.
 export function buildNtfyMessage(cfg: NtfyConfig, request: ApprovalRequest) {
   const minutesLeft = Math.max(1, Math.round((request.expiresAt - request.createdAt) / 60_000));
+  const { action } = request;
+  const command = commandOf(action.params);
+  // When there is a command, the owner sees what will run before what the agent says about it.
+  const lines = command
+    ? [describeCommand(command), `Agent says: ${oneLine(action.summary)}`, `Target: ${oneLine(action.target)}`]
+    : [oneLine(action.summary), oneLine(action.target)];
   return {
     topic: cfg.topic,
-    title: `Approve? ${request.action.type}`,
-    message: `${request.action.summary}\n${request.action.target}\nExpires in ${minutesLeft} min`,
+    title: command ? "Run this command?" : `Approve? ${oneLine(action.type)}`,
+    message: [...lines, `Expires in ${minutesLeft} min`].join("\n"),
     priority: 4,
     tags: ["lock"],
     actions: [
