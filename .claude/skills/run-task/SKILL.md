@@ -18,7 +18,8 @@ State: working | blocked | ready
 Updated: <UTC time>
 Fix rounds used: 0 of 3
 Owner input read up to: <UTC time; at first, when the PR was created>
-Open work: <findings, owner requests, or the question for the owner; or "none">
+Owner requests: <every request and answer so far, kept until the PR is merged; or "none">
+Open work: <findings to fix, "fixed, awaiting review" findings, or the question for the owner; or "none">
 ```
 
 - Update the block before each agent starts and whenever a value changes: `gh api -X PATCH repos/REPO/pulls/N -F body=@file`. Keep the rest of the description.
@@ -31,16 +32,16 @@ Open work: <findings, owner requests, or the question for the owner; or "none">
 
 Run `git fetch --prune origin '+refs/heads/*:refs/remotes/origin/*'`. Read `CLAUDE.md` and `docs/TASKS.md` from `origin/main`; if either is missing, stop and say so.
 
-**If Claude has an open PR** (its branch starts with `claude/` or its description contains `claude.ai/code`), do not start another task. Take the oldest and use the first line that fits:
+**If Claude has an open PR** (its head repository is `REPO`, not a fork, and its branch starts with `claude/` or its description contains `claude.ai/code`), do not start another task. Take the oldest and use the first line that fits:
 
 1. No status block: this flow did not make it. Stop and say it is waiting for the owner.
 2. `working`, updated less than 2 hours ago: another run probably has it. Stop, unless the owner told you in this session to take over.
-3. New owner input: record its time as read. If it asks for no change and answers no open question, reply in the description and go on to the lines below. Otherwise make the PR a draft, set `working` and 0 rounds used, add the request to "Open work", and resume.
+3. New owner input: record its time as read. If it asks for no change and answers no open question, reply in the description and go on to the lines below. Otherwise make the PR a draft, set `working` and 0 rounds used, add the request or answer to both "Owner requests" and "Open work", and resume.
 4. `working`: an earlier run died. Resume with the rounds it had left.
 5. `blocked`: stop and repeat what is needed.
 6. `ready`, not a draft, `test` passed, and no conflict with `main`: stop; it is waiting for the owner to merge. Otherwise check out the branch and go to step 5.
 
-To resume, check out the branch. If it has no changes from `main` yet, go to step 2, with any answer from the owner. Otherwise go to step 3, with "Open work" as the first findings.
+To resume, check out the branch. If it has no changes from `main` yet, go to step 2. Otherwise go to step 3, with "Open work" as the first findings.
 
 **If there is none**, pick the first unticked task under a milestone that is not marked **Owner** and whose needs are all met. A need is met when it is ticked on `main` or when GitHub proves it, such as a named PR being merged.
 
@@ -52,19 +53,19 @@ Claim the task: create the branch `claude/task-<number>`, with nothing after the
 
 ## 2. Build
 
-Give the **builder** the full task text. If it reports `BLOCKED`, stop as described at the end.
+Give the **builder** the full task text and the "Owner requests". Once its work is pushed, set "Open work" to "none". If it reports `BLOCKED`, stop as described at the end.
 
 ## 3. Review and fix
 
 A **fix round** is one use of the fixer, whatever the findings came from: review, verification, `test`, a conflict, or the owner. Before each one, check that fewer than 3 are used, make the PR a draft, set `working`, record the findings in "Open work", and add 1 to the count. If 3 are used, or the fixer reports something `BLOCKED`, stop as described at the end.
 
-1. If you arrived with findings, start with a fix round.
-2. Write `git diff origin/main...HEAD` to a file outside the repository. Give a new **reviewer** its path, the task text, any owner requests, and any earlier findings with the fixer's replies. Do not pass on the builder's report: the review must be independent.
-3. If there are **must fix** findings, do a fix round with all findings and go back to 2. Minor findings alone do not hold the task. The reviewer settles disputes.
+1. If you arrived with findings that are not marked "fixed, awaiting review", start with a fix round. After pushing any fix, mark its findings that way in "Open work", with the fixer's replies.
+2. Run `git fetch origin +main:refs/remotes/origin/main`, then write `git diff origin/main...HEAD` to a file outside the repository. Give a new **reviewer** its path, the task text, the "Owner requests", and any earlier findings with the fixer's replies. Do not pass on the builder's report: the review must be independent.
+3. If there are **must fix** findings, do a fix round with all findings and go back to 2. Minor findings alone do not hold the task: set "Open work" to "none", note them below the block, and go on. The reviewer settles disputes.
 
 ## 4. Verify
 
-Give a new **verifier** the task text and any owner requests. If every other task in the milestone is ticked, not counting **Owner** tasks, give it every non-Owner task of the milestone, so the milestone is checked as a whole. Afterwards, check that the commit and `git status` have not changed; if they have, stop as described at the end.
+Give a new **verifier** the task text and the "Owner requests". If every other task in the milestone is ticked, not counting **Owner** tasks, give it every non-Owner task of the milestone, so the milestone is checked as a whole. Afterwards, check that the commit and `git status` have not changed; if they have, stop as described at the end.
 
 - `VERIFIED`: go on.
 - `INCOMPLETE`: go on only if every unchecked point needs the owner, a real phone or account, or the merge itself. Treat any other unchecked point as a failure.
@@ -74,8 +75,10 @@ Any change after this needs a new review and verification.
 
 ## 5. Raise for review
 
-1. Read the PR. If `mergeable_state` is `dirty`, `test` will not run: go to step 3 with the conflict as the finding. If it is `unknown`, ask again after a few seconds.
-2. Check `commits/<sha>/check-runs?check_name=test` every 30 seconds, for at most 15 minutes. If it fails, go to step 3 with its log. If it has not finished by then, stop as described at the end.
+Waiting in this step may take 15 minutes in total. If it runs out, stop as described at the end.
+
+1. Read the PR. If `mergeable_state` is `dirty`, `test` will not run: go to step 3 with the conflict as the finding. If it is `unknown`, ask again every 30 seconds.
+2. Check `commits/<sha>/check-runs?check_name=test` every 30 seconds until it finishes. If it did not succeed, go to step 3 with its log.
 3. Look for new owner input. If it asks for a change, handle it as in step 1.
 4. Under the status block, write: what changed and why, the evidence for each point, disputed and minor findings left, anything not checked, and unfinished Owner tasks if this completes the milestone.
 5. Set `ready` with no open work, mark the PR ready, and tell the owner. The next task starts after they merge.
