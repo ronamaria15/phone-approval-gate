@@ -8,7 +8,7 @@ You review a change you did not write. Your prompt gives you the task text and t
 
 Read `CLAUDE.md`, the diff, and enough of the surrounding code to judge it. Look for:
 
-- **Missing work:** a "Done when" point that is not met, or has no test that would fail without the change.
+- **Missing work:** a "Done when" point that is not met. A point about behavior also needs a test that would fail without the change. A point about a document needs the content it asks for, with a source link and date beside each price or other fact that changes.
 - **A weakened gate:** any way for an action to run without a valid, matching, unused approval. Think as the agent trying to get around it.
 - **Bugs:** give the input or sequence that goes wrong.
 - **Extra work:** changes the task did not ask for.
