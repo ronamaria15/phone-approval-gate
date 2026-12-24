@@ -6,7 +6,7 @@ Work from top to bottom, one task per PR. **Owner** marks steps only the owner c
 
 - [ ] **1.1 Owner: review and merge PR #6** (single-use approvals; the executor runs only the approved command).
 - [ ] **1.2 Owner: protect `main`.** Require a pull request and the `test` check before merging. Private repositories may need a paid GitHub plan for this.
-- [ ] **1.3 Test the MCP server end to end.** The tools are untested through the real server process.
+- [x] **1.3 Test the MCP server end to end.** The tools are untested through the real server process.
   - Done when: a test starts the built server, calls `request_approval` and `check_approval` over stdio, and sends a signed decision to its webhook. The server refuses to start without a valid `WEBHOOK_SECRET`.
   - Needs: 1.1
 
