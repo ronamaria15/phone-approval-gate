@@ -1,21 +1,18 @@
+import { parseArgs } from "node:util";
 import { openDatabase } from "./db.js";
 import { ApprovalStore } from "./approvals.js";
 import { runGated } from "./gate-exec.js";
 
-// Usage: node dist/execute.js --request <id> --hash <hash> -- <command> [args...]
-// Runs the command only if its approval is valid and unused.
+// Usage: node dist/execute.js --request <id> --hash <hash>
+// Runs the approved command, and only if its approval is valid and unused.
+// It takes no command of its own: extra arguments are refused, not ignored.
 function parse(argv: string[]) {
-  const sep = argv.indexOf("--");
-  if (sep < 0) throw new Error("missing -- before the command");
-  const flags = argv.slice(0, sep);
-  const get = (name: string) => {
-    const i = flags.indexOf(`--${name}`);
-    if (i < 0 || !flags[i + 1]) throw new Error(`missing --${name}`);
-    return flags[i + 1];
-  };
-  const [command, ...args] = argv.slice(sep + 1);
-  if (!command) throw new Error("no command given after --");
-  return { requestId: get("request"), hash: get("hash"), command, args };
+  const { values } = parseArgs({
+    args: argv,
+    options: { request: { type: "string" }, hash: { type: "string" } },
+  });
+  if (!values.request || !values.hash) throw new Error("--request and --hash are both required");
+  return { requestId: values.request, hash: values.hash };
 }
 
 const env = process.env;

@@ -60,10 +60,12 @@ Ordered from what we'll build first to what we're aiming for.
 ## Running a gated action
 
 ```bash
-node dist/execute.js --request <request_id> --hash <hash> -- <command> [args...]
+node dist/execute.js --request <request_id> --hash <hash>
 ```
 
-The command runs only if its approval is approved, unexpired, unused, and matches the hash. Otherwise it's refused with exit code 2, and nothing runs.
+The command is part of the approval, as `params: {"command": "npm", "args": ["publish"]}`. The executor runs exactly that, without a shell, and does not accept a command from its caller. Your phone shows the same command above the agent's own summary.
+
+It runs only if the approval is approved, unexpired, unused, and matches the hash. Otherwise it's refused with exit code 2, and nothing runs.
 
 ## Configuration
 

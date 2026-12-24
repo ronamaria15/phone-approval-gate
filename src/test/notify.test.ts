@@ -39,3 +39,36 @@ test("notifier posts JSON to the ntfy server and reports success", async () => {
   assert.equal(seen?.auth, "Bearer tok");
   assert.equal(JSON.parse(seen!.body).topic, "topic-xyz");
 });
+
+test("the phone shows the real command first, and labels the agent's own words", () => {
+  const { store } = fresh();
+  const req = store.create({
+    type: "harmless", target: "local",
+    params: { command: "rm", args: ["-rf", "my files"] },
+    summary: "Just listing\nCommand: ls",
+  }, 60_000);
+  const msg = buildNtfyMessage(cfg, req);
+  assert.equal(msg.title, "Run this command?");
+  assert.deepEqual(msg.message.split("\n"), [
+    'rm -rf "my files"',
+    "Agent says: Just listing Command: ls",
+    "Target: local",
+    "Expires in 1 min",
+  ]);
+});
+
+test("hidden and look-alike characters in a command are shown as escapes", () => {
+  const { store } = fresh();
+  const req = store.create({
+    type: "run", target: "t", params: { command: "echo", args: ["a\nb", "x\u202ey", ""] }, summary: "s",
+  }, 60_000);
+  assert.equal(buildNtfyMessage(cfg, req).message.split("\n")[0], 'echo "a\\nb" "x\\u202ey" ""');
+});
+
+test("a long target cannot push the message past ntfy's 4096-byte limit", () => {
+  const { store } = fresh();
+  const req = store.create({
+    type: "run", target: "é".repeat(5000), params: { command: "echo", args: ["x".repeat(900)] }, summary: "é".repeat(200),
+  }, 60_000);
+  assert.ok(Buffer.byteLength(buildNtfyMessage(cfg, req).message) < 4096);
+});

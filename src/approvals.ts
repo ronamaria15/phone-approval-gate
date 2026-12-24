@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import { MAX_COMMAND_LENGTH, commandOf, describeCommand } from "./command.js";
 
 // An action is structured data, not free text. The agent describes exactly
 // what it wants to do; the approval is bound to that exact description.
@@ -108,6 +109,10 @@ export class ApprovalStore {
   }
 
   create(action: Action, ttlMs: number, idempotencyKey: string | null = null): ApprovalRequest {
+    const command = commandOf(action.params); // throws if malformed
+    if (command && describeCommand(command).length > MAX_COMMAND_LENGTH) {
+      throw new Error("command is too long to show in full on the phone; put it in a script");
+    }
     const createdAt = this.now();
     const id = randomUUID();
     const hash = hashAction(action);
