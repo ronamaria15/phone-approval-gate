@@ -21,15 +21,9 @@ export function runGated(
   store: ApprovalStore,
   opts: { requestId: string; hash: string },
 ): GateOutcome {
-  const request = store.get(opts.requestId);
-  const command = request ? commandOf(request.action.params) : null;
-  if (request && !command) {
-    store.logEvent(request.id, null, "refused", { reason: "no_command" });
-    return { ran: false, exitCode: 2, reason: "no_command" };
-  }
-  const outcome = store.consume(opts.requestId, opts.hash);
+  const outcome = store.consume(opts.requestId, opts.hash, true);
   if (outcome.result === "refused") {
     return { ran: false, exitCode: 2, reason: outcome.reason };
   }
-  return { ran: true, exitCode: runCommand(command!) };
+  return { ran: true, exitCode: runCommand(commandOf(store.get(opts.requestId)!.action.params)!) };
 }

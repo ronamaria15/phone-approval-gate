@@ -17,17 +17,43 @@ ADR 0005 puts the gate on Cloudflare. The agent and the executor are then on oth
 4. **The gate refuses everything if its settings are unsafe.** Each secret must have at least 32 characters and no spaces, and all must differ. If the request credential were also the signing key, the agent could approve its own requests. The ntfy topic counts as a secret, because its messages contain working Approve links.
 5. **`PUBLIC_BASE_URL` is a setting, not read from the request**, so signed links only ever point to the address the owner chose.
 
+### What the owner sees
+
+The gate now hands an approved action to an executor on another machine. So everything in that action must have been on the phone, or the approval would cover something the owner never saw. For example, a summary could name one commit while `params` named another.
+
+- **Without a command, the phone shows the exact type, target, and params**, above the agent's own summary. Unusual characters are shown as escapes.
+- **With a command, `params` may hold only `command` and `args`.** The phone shows the command, and also the type and target, cut to 200 characters each.
+- **The gate refuses to create a request it cannot show in full**: more than 1000 characters for the command, or for type, target, and params together.
+
 ### Spending from another machine
 
 6. **A spend returns the approved action in the same answer.** The executor hashes that action and compares it with the hash it asked for. It runs only what the owner approved.
 7. **Anything unclear means no.** An error, a redirect, 15 seconds without a full answer, or an unexpected status or shape all mean nothing runs. The executor never tries again by itself. A lost answer may have used up the approval, so the owner is asked again.
-8. **The approved command does not get `SPEND_CREDENTIAL`** in its environment.
+8. **An executor that only runs commands says so**, with `command_only: true`. The gate then refuses an action with no command as `no_command`, logs it, and does not use up the approval, as ADR 0004 requires of the local executor. The merge in task 3.1 will not send this, because its action has no command.
+9. **The approved command does not get `SPEND_CREDENTIAL`** in its environment.
 
 ### Where a stranger's attempt is logged
 
-9. **A new table, `refusals`, counts them**: one row per day, place, and reason, with the number of attempts and the first and last time. Every attempt is counted. The reasons are fixed words chosen by the gate, so nothing a stranger sends is stored. That is at most eight new rows a day, however many attempts there are.
-10. **The count can only go up by one, and a row cannot be deleted.** Triggers enforce this, as they do for the audit log.
-11. **The audit log `events` is unchanged.** It is still append-only, and every event still belongs to a real request. A refused spend of a real request goes there, as before.
+10. **A new table, `refusals`, counts them**: one row per day, place, and reason, with the number of attempts and the first and last time. The places and reasons are fixed words chosen by the gate, so nothing a stranger sends is stored. That is at most 21 new rows a day, however many attempts there are:
+
+    | Place | Reasons |
+    |---|---|
+    | all three | `not_https`, `exposed_credential` (a working credential sent without HTTPS, so replace it) |
+    | `mcp` and `spend` | `missing_credential`, `wrong_credential`, `other_credential`, `wrong_method`, `not_found` |
+    | `mcp` | `not_created` (the gate would not create the request) |
+    | `spend` | `bad_request` |
+    | `decide` | `unknown_decision`, `invalid_signature`, `unknown_request` |
+
+11. **The count can only go up by one, and a row cannot be deleted or replaced.** Triggers enforce this. One of them covers `INSERT OR REPLACE`, which does not fire the update and delete triggers.
+12. **The audit log `events` is unchanged.** It is still append-only, and every event still belongs to a real request. A refused spend of a real request goes there, as before.
+
+**What is not counted**, because no credential, decision, or approval was refused:
+
+- An address the gate does not have, and opening a `/decide` link instead of pressing its button. Both get a 404.
+- A call with the right credential that the MCP library itself rejects, such as a misspelled tool name.
+- Anything sent while the settings are unsafe. The gate does not open its database then, so only Cloudflare's console shows it.
+
+MCP clients normally try a `GET` when they connect, so some `wrong_method` at `mcp` is expected.
 
 This is schema version 3, written once in `src/migrations.ts` for both databases, as ADR 0005 planned.
 
@@ -35,15 +61,14 @@ This is schema version 3, written once in `src/migrations.ts` for both databases
 
 ### The MCP library
 
-12. **Stay on version 1 of the MCP SDK** (1.32.3, the newest version 1 on npm on 2026-12-25). It includes a web transport whose documentation names Cloudflare Workers, and our tests run it in Cloudflare's runtime. Both the local server and the Worker use the same tools from `src/mcp.ts`.
-13. **No sessions and no open streams.** Each call is one request and one JSON answer, because all state is in the database.
-14. **The Worker is bundled with `esbuild`** into `dist/bundled/worker.js`, because the SDK is many files. `esbuild` is also what Cloudflare's `wrangler` uses ([wrangler configuration](https://developers.cloudflare.com/workers/wrangler/configuration/), read on GitHub 2026-12-25). The tests run the bundled file.
+13. **Stay on version 1 of the MCP SDK** (1.32.3, the newest version 1 on npm on 2026-12-25). It includes a web transport whose documentation names Cloudflare Workers, and our tests run it in Cloudflare's runtime. Both the local server and the Worker use the same tools from `src/mcp.ts`.
+14. **No sessions and no open streams.** Each call is one request and one JSON answer, because all state is in the database.
+15. **The Worker is bundled with `esbuild`** into `dist/bundled/worker.js`, because the SDK is many files. `esbuild` is also what Cloudflare's `wrangler` uses ([wrangler configuration](https://developers.cloudflare.com/workers/wrangler/configuration/), read on GitHub 2026-12-25). The tests run the bundled file.
 
 ## Consequences
 
 - **Task 2.5** must deploy `dist/bundled/worker.js` as it is (`no_bundle` in `wrangler`), so what was tested is what runs. A deploy replaces plain variables that were set in the dashboard, unless `keep_vars` is on (same page, checked 2026-12-25). So it must set `keep_vars`, or `PUBLIC_BASE_URL` would vanish and the gate would refuse everything.
 - **A flood can still use up the free daily allowance.** Each refused call costs one request and at least one row written. That stops the gate, which is safe, and storage stays small either way. Task 2.4 reduces it.
-- **An action with no command is spent and then refused** by our remote executor. The gate cannot refuse it first, because the merge in task 3.1 will spend an action that has no command.
 - In the local simulator a call to `/mcp` took about 5 ms in total, including the test's own overhead, against a limit of 10 ms of processing. The live service has not been measured.
 - An error while sending a notification is logged by its type only. Its message could contain the ntfy token.
 

@@ -35,7 +35,7 @@ test("both databases have the same tables, triggers, and version", async () => {
 
   assert.deepEqual(inFile.map((r) => r.name), [
     "events", "refusals", "requests", "users",
-    "events_no_delete", "events_no_update", "refusals_never_deleted", "refusals_only_go_up", "requests_consumed_once", "requests_decided_is_final",
+    "events_no_delete", "events_no_update", "refusals_never_deleted", "refusals_never_replaced", "refusals_only_go_up", "requests_consumed_once", "requests_decided_is_final",
   ]);
   // The version is the one planned difference: Cloudflare refuses user_version.
   assert.deepEqual(inObject.filter((r) => r.name !== "schema_version"), inFile);
@@ -53,5 +53,5 @@ test("a version 2 Durable Object upgrades in place and keeps its history", async
   assert.deepEqual(await sql("SELECT version FROM schema_version"), [{ version: 3 }]);
   assert.deepEqual(await sql("SELECT request_id, event FROM events"), [{ request_id: id, event: "requested" }]);
   assert.deepEqual(await sql("SELECT name FROM sqlite_master WHERE name LIKE 'refusals_%' ORDER BY name"),
-    [{ name: "refusals_never_deleted" }, { name: "refusals_only_go_up" }]);
+    [{ name: "refusals_never_deleted" }, { name: "refusals_never_replaced" }, { name: "refusals_only_go_up" }]);
 });

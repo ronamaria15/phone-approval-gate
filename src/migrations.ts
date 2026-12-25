@@ -20,6 +20,17 @@ export const VERSION_3 = `
   BEGIN
     SELECT RAISE(ABORT, 'refusal counts only go up');
   END;
+  -- INSERT OR REPLACE swaps a row without firing the other two triggers. This
+  -- one also runs for the gate's own INSERT ... ON CONFLICT, so it allows only
+  -- the next count.
+  CREATE TRIGGER refusals_never_replaced BEFORE INSERT ON refusals
+  WHEN NEW.count IS NOT 1 + (SELECT COALESCE(MAX(count), 0) FROM refusals
+      WHERE day = NEW.day AND place = NEW.place AND reason = NEW.reason)
+    OR EXISTS (SELECT 1 FROM refusals WHERE day = NEW.day AND place = NEW.place AND reason = NEW.reason
+      AND (first_at IS NOT NEW.first_at OR last_at > NEW.last_at))
+  BEGIN
+    SELECT RAISE(ABORT, 'refusal counts only go up');
+  END;
   CREATE TRIGGER refusals_never_deleted BEFORE DELETE ON refusals
   BEGIN
     SELECT RAISE(ABORT, 'refusal counts cannot be deleted');

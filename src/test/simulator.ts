@@ -52,7 +52,7 @@ export function simulate(worker: keyof typeof workers, { bindings = CONFIG, data
   // Talks straight to one Durable Object, which nobody on the internet can do.
   const callObject = async (path: string, body = "", object = "gate") => {
     const gate = await mf.getDurableObjectNamespace("GATE");
-    return gate.get(gate.idFromName(object)).fetch(`http://object${path}`, { method: "POST", body });
+    return gate.get(gate.idFromName(object)).fetch(`https://object${path}`, { method: "POST", body });
   };
   return { mf, callObject, logs };
 }

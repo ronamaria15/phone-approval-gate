@@ -21,7 +21,9 @@ const PATHS = ["/decide", "/mcp", "/spend"];
 const digest = (text: string) => createHash("sha256").update(text).digest();
 const same = (a: string, b: string) => timingSafeEqual(digest(a), digest(b));
 
-const SpendBody = z.object({ request_id: z.string(), hash: z.string() });
+const bearer = (request: Request) => /^Bearer +(\S+)$/i.exec(request.headers.get("Authorization") ?? "")?.[1] ?? "";
+
+const SpendBody = z.object({ request_id: z.string(), hash: z.string(), command_only: z.literal(true).optional() });
 const refused = (status: number, reason: string) => Response.json({ result: "refused", reason }, { status });
 
 // The Durable Object: the only copy of the requests and the audit log. It is
@@ -39,8 +41,11 @@ export class Gate {
   }
 
   async fetch(request: Request): Promise<Response> {
-    const { pathname, searchParams } = new URL(request.url);
+    const { protocol, pathname, searchParams } = new URL(request.url);
     const { webhookSecret, requestCredential, spendCredential } = this.config;
+    if (protocol !== "https:") {
+      return this.refuseInsecure(request, pathname === "/mcp" ? "mcp" : pathname === "/spend" ? "spend" : "decide");
+    }
     if (pathname === "/mcp") {
       return this.refuseCaller(request, "mcp", requestCredential, spendCredential) ?? this.mcp(request);
     }
@@ -51,17 +56,27 @@ export class Gate {
     return new Response(message, { status });
   }
 
+  // Anyone on the way can read what is sent without HTTPS. If that included a
+  // working credential, the log says so, because the owner must replace it.
+  private refuseInsecure(request: Request, place: string): Response {
+    const given = bearer(request);
+    const exposed = same(given, this.config.requestCredential) || same(given, this.config.spendCredential);
+    this.store.countRefusal(place, exposed ? "exposed_credential" : "not_https");
+    return new Response("use HTTPS", { status: 403 });
+  }
+
   // Runs before anything in the request body is read. The caller always gets
   // the same answer; only the log says what was wrong.
   private refuseCaller(request: Request, place: string, expected: string, other: string): Response | null {
-    const header = request.headers.get("Authorization");
-    const given = /^Bearer +(\S+)$/i.exec(header ?? "")?.[1] ?? "";
+    const given = bearer(request);
     if (!same(given, expected)) {
       this.store.countRefusal(place,
-        header === null ? "missing_credential" : same(given, other) ? "other_credential" : "wrong_credential");
+        !request.headers.has("Authorization") ? "missing_credential" : same(given, other) ? "other_credential" : "wrong_credential");
       return new Response("missing or wrong credential", { status: 401, headers: { "WWW-Authenticate": "Bearer" } });
     }
-    return request.method === "POST" ? null : new Response("use POST", { status: 405, headers: { Allow: "POST" } });
+    if (request.method === "POST") return null;
+    this.store.countRefusal(place, "wrong_method");
+    return new Response("use POST", { status: 405, headers: { Allow: "POST" } });
   }
 
   // Each request gets its own MCP server, because the gate keeps its state in
@@ -81,19 +96,16 @@ export class Gate {
       this.store.countRefusal("spend", "bad_request");
       return refused(400, "bad_request");
     }
-    const { request_id, hash } = body.data;
-    const outcome = this.store.consume(request_id, hash);
-    if (outcome.result === "refused") {
-      // The store logs every other refusal against its request.
-      if (outcome.reason === "not_found") this.store.countRefusal("spend", "not_found");
-      return refused(409, outcome.reason);
-    }
+    const { request_id, hash, command_only } = body.data;
+    const outcome = this.store.consume(request_id, hash, command_only); // logs any refusal
+    if (outcome.result === "refused") return refused(409, outcome.reason);
     return Response.json({ result: "consumed", action: this.store.get(request_id)!.action });
   }
 }
 
 // The Worker: what the internet reaches. It passes on the known addresses, and
-// the object above checks the signature or credential.
+// the object above checks for HTTPS and the signature or credential, because
+// only the object can log a refusal.
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     try {
@@ -102,9 +114,7 @@ export default {
       console.error(`${(err as Error).message}. Refusing everything.`);
       return new Response("gate is not configured", { status: 503 });
     }
-    const { protocol, pathname } = new URL(request.url);
-    // Anyone on the way can read a credential sent without HTTPS.
-    if (protocol !== "https:") return new Response("use HTTPS", { status: 403 });
+    const { pathname } = new URL(request.url);
     if (!PATHS.includes(pathname) || (pathname === "/decide" && request.method !== "POST")) {
       return new Response("not found", { status: 404 });
     }

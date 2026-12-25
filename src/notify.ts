@@ -1,5 +1,5 @@
 import type { ApprovalRequest } from "./approvals.js";
-import { commandOf, describeCommand } from "./command.js";
+import { commandOf, describeAction } from "./command.js";
 import { signDecision } from "./sign.js";
 
 export interface NtfyConfig {
@@ -29,10 +29,9 @@ export function buildNtfyMessage(cfg: NtfyConfig, request: ApprovalRequest) {
   const minutesLeft = Math.max(1, Math.round((request.expiresAt - request.createdAt) / 60_000));
   const { action } = request;
   const command = commandOf(action.params);
-  // When there is a command, the owner sees what will run before what the agent says about it.
-  const lines = command
-    ? [describeCommand(command), `Agent says: ${oneLine(action.summary)}`, `Target: ${oneLine(action.target)}`]
-    : [oneLine(action.summary), oneLine(action.target)];
+  // The owner sees what will be done before what the agent says about it.
+  const lines = [describeAction(action), `Agent says: ${oneLine(action.summary)}`];
+  if (command) lines.push(`Type: ${oneLine(action.type)}`, `Target: ${oneLine(action.target)}`);
   return {
     topic: cfg.topic,
     title: command ? "Run this command?" : `Approve? ${oneLine(action.type)}`,

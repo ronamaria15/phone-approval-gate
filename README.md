@@ -64,7 +64,7 @@ Ordered from what we'll build first to what we're aiming for.
 node dist/execute.js --request <request_id> --hash <hash>
 ```
 
-The command is part of the approval, as `params: {"command": "npm", "args": ["publish"]}`. The executor runs exactly that, without a shell, and does not accept a command from its caller. Your phone shows the same command above the agent's own summary.
+The command is part of the approval, as `params: {"command": "npm", "args": ["publish"]}`. The executor runs exactly that, without a shell, and does not accept a command from its caller. Your phone shows the same command above the agent's own summary. If an action has no command, it shows the exact type, target, and params instead. A request that cannot be shown in full is refused.
 
 It runs only if the approval is approved, unexpired, unused, and matches the hash. Otherwise it's refused with exit code 2, and nothing runs.
 
@@ -72,7 +72,7 @@ It runs only if the approval is approved, unexpired, unused, and matches the has
 
 Set `GATE_URL` to the hosted gate's address and `SPEND_CREDENTIAL` to its spend credential, then run the same command. The executor spends the approval over HTTPS and runs the action that comes back in the same answer, after checking it against the hash.
 
-If the gate cannot be reached, takes longer than 15 seconds, redirects, or answers in any unexpected way, nothing runs. It does not try again. If the answer to a successful spend was lost, that approval is used up, so ask for a new one. An action with no command is also spent and then refused, because this executor only runs commands. The approved command never sees `SPEND_CREDENTIAL` in its environment.
+If the gate cannot be reached, takes longer than 15 seconds, redirects, or answers in any unexpected way, nothing runs. It does not try again. If the answer to a successful spend was lost, that approval is used up, so ask for a new one. An action with no command is refused and not used up, because this executor only runs commands. The approved command never sees `SPEND_CREDENTIAL` in its environment.
 
 ## Configuration
 
@@ -99,7 +99,7 @@ Without `NTFY_TOPIC`, approvals are still created, but no phone notification is 
 | Address | Who calls it | What it needs |
 |---|---|---|
 | `POST /mcp` | The agent, with the tools `request_approval` and `check_approval` | `Authorization: Bearer <REQUEST_CREDENTIAL>` |
-| `POST /spend` | The executor, with `{"request_id": "...", "hash": "..."}` | `Authorization: Bearer <SPEND_CREDENTIAL>` |
+| `POST /spend` | The executor, with `{"request_id": "...", "hash": "..."}`, and `"command_only": true` if it only runs commands | `Authorization: Bearer <SPEND_CREDENTIAL>` |
 | `POST /decide` | The phone's buttons | The signature in the link |
 
 A successful spend answers 200 with `{"result": "consumed", "action": {...}}`. A refusal answers `{"result": "refused", "reason": "..."}` with status 409, or 400 if the request makes no sense. A missing or wrong credential always gets the same 401.
@@ -127,13 +127,13 @@ Add a custom connector with the address `https://<your worker>/mcp` and a reques
 
 ### Finding refused callers
 
-Refusals that belong to a request are in the `events` table with everything else. A caller with a missing or wrong credential has no request, so those are counted in the `refusals` table, one row per day, place, and reason. In Cloudflare's Data Studio, open the object named `gate` and run:
+Refusals that belong to a request are in the `events` table with everything else. Those that belong to no request, such as a missing or wrong credential or a forged link for an unknown request, are counted in the `refusals` table, one row per day, place, and reason. ADR 0006 lists the reasons and the few things that are not counted. In Cloudflare's Data Studio, open the object named `gate` and run:
 
 ```sql
 SELECT * FROM refusals ORDER BY day DESC;
 ```
 
-A row with the reason `other_credential` deserves a look: someone used the agent's credential to spend, or the executor's to ask.
+If you see `exposed_credential`, replace that credential: a working one was sent without HTTPS, where others could read it. A row with the reason `other_credential` deserves a look: someone used the agent's credential to spend, or the executor's to ask.
 
 ## Running the tests
 

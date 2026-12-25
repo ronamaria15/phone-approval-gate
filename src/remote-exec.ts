@@ -11,7 +11,7 @@ const Consumed = z.object({
 });
 const Refused = z.object({
   result: z.literal("refused"),
-  reason: z.enum(["not_found", "hash_mismatch", "not_approved", "already_consumed", "expired", "bad_request"]),
+  reason: z.enum(["not_found", "hash_mismatch", "not_approved", "already_consumed", "expired", "no_command", "bad_request"]),
 });
 
 // The executor for a gate on another machine. It spends the approval over
@@ -36,7 +36,7 @@ export async function runRemotely(opts: {
     const res = await fetchImpl(`${origin}/spend`, {
       method: "POST",
       headers: { Authorization: `Bearer ${credential}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ request_id: requestId, hash }),
+      body: JSON.stringify({ request_id: requestId, hash, command_only: true }),
       redirect: "error", // never carry the credential to another address
       signal: AbortSignal.timeout(timeoutMs), // covers reading the body too
     });
@@ -60,6 +60,7 @@ export async function runRemotely(opts: {
   const spent = Consumed.safeParse(body);
   // The hash is what the owner approved, so the action must match it.
   if (status !== 200 || !spent.success || hashAction(spent.data.action) !== hash) return no("unclear_answer");
+  // The gate refuses an action with no command first. This is the second check.
   const command = commandOf(spent.data.action.params);
   return command ? { ran: true, exitCode: runCommand(command) } : no("no_command");
 }

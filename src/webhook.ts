@@ -8,8 +8,8 @@ export interface DecisionResult {
 }
 
 // Pure handler: applies a decision only if the signature checks out and the
-// request is still pending. Every rejection that can be tied to a request is
-// written to the audit log.
+// request is still pending. A rejection that can be tied to a request is written
+// to the audit log. Any other is counted (ADR 0006).
 export function handleDecision(
   store: ApprovalStore,
   secret: string,
@@ -23,6 +23,8 @@ export function handleDecision(
   const reject = (status: number, message: string): DecisionResult => {
     if (store.get(requestId)) {
       store.logEvent(requestId, null, "rejected", { reason: message });
+    } else {
+      store.countRefusal("decide", message.replaceAll(" ", "_"));
     }
     return { status, message };
   };
@@ -34,7 +36,7 @@ export function handleDecision(
     return reject(403, "invalid signature");
   }
   const req = store.get(requestId);
-  if (!req) return { status: 404, message: "unknown request" };
+  if (!req) return reject(404, "unknown request");
   if (store.effectiveStatus(req) !== "pending") {
     return reject(409, `already ${store.effectiveStatus(req)}`);
   }

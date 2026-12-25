@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { MAX_COMMAND_LENGTH, commandOf, describeCommand } from "./command.js";
+import { commandOf, requireShowable } from "./command.js";
 import type { GateDatabase } from "./database.js";
 
 // An action is structured data, not free text. The agent describes exactly
@@ -28,7 +28,7 @@ export interface ApprovalRequest {
 
 export type ConsumeResult =
   | { result: "consumed" }
-  | { result: "refused"; reason: "not_found" | "hash_mismatch" | "not_approved" | "already_consumed" | "expired" };
+  | { result: "refused"; reason: "not_found" | "hash_mismatch" | "not_approved" | "already_consumed" | "expired" | "no_command" };
 
 export type CheckResult =
   | { result: "approved" }
@@ -111,12 +111,16 @@ export class ApprovalStore {
   }
 
   // ADR 0006: a refusal that belongs to no request, such as a wrong credential.
-  // Counted, not listed, so a stranger cannot fill the database.
+  // Counted, not listed, so a stranger cannot fill the database. Place and
+  // reason must be fixed words, never something the caller sent. One statement
+  // works out the next count, and a trigger refuses any other.
   countRefusal(place: string, reason: string): void {
     const now = this.now();
-    this.db.all(`INSERT INTO refusals (day, place, reason, count, first_at, last_at) VALUES (?, ?, ?, 1, ?, ?)
-        ON CONFLICT (day, place, reason) DO UPDATE SET count = count + 1, last_at = MAX(last_at, excluded.last_at)`,
-      new Date(now).toISOString().slice(0, 10), place, reason, now, now);
+    this.db.all(`INSERT INTO refusals (day, place, reason, count, first_at, last_at)
+        SELECT ?1, ?2, ?3, COALESCE(MAX(count), 0) + 1, COALESCE(MIN(first_at), ?4), MAX(COALESCE(MAX(last_at), ?4), ?4)
+        FROM refusals WHERE day = ?1 AND place = ?2 AND reason = ?3
+        ON CONFLICT (day, place, reason) DO UPDATE SET count = excluded.count, last_at = excluded.last_at`,
+      new Date(now).toISOString().slice(0, 10), place, reason, now);
   }
 
   create(action: Action, ttlMs: number, idempotencyKey: string | null = null): ApprovalRequest {
@@ -124,10 +128,7 @@ export class ApprovalStore {
   }
 
   private insert(action: Action, ttlMs: number, idempotencyKey: string | null): ApprovalRequest {
-    const command = commandOf(action.params); // throws if malformed
-    if (command && describeCommand(command).length > MAX_COMMAND_LENGTH) {
-      throw new Error("command is too long to show in full on the phone; put it in a script");
-    }
+    requireShowable(action);
     const createdAt = this.now();
     const id = randomUUID();
     const hash = hashAction(action);
@@ -178,12 +179,21 @@ export class ApprovalStore {
   }
 
   // ADR 0004: spend an approval. Succeeds at most once per request; the
-  // WHERE clause and the trigger both guard against a second use.
-  consume(id: string, hash: string): ConsumeResult {
+  // WHERE clause and the trigger both guard against a second use. An executor
+  // that can only run commands says so, and then an approval without one is
+  // refused and not used up.
+  consume(id: string, hash: string, commandOnly = false): ConsumeResult {
     const now = this.now();
     return this.db.transaction((): ConsumeResult => {
       const [row] = this.db.all<RequestRow>("SELECT * FROM requests WHERE id = ?", id);
-      if (!row) return { result: "refused", reason: "not_found" };
+      if (!row) {
+        this.countRefusal("spend", "not_found");
+        return { result: "refused", reason: "not_found" };
+      }
+      if (commandOnly && !commandOf(JSON.parse(row.params_json))) {
+        this.logEvent(id, null, "refused", { reason: "no_command" });
+        return { result: "refused", reason: "no_command" };
+      }
 
       const changed = this.db.all(`UPDATE requests SET consumed_at = ?
         WHERE id = ? AND hash = ? AND status = 'approved'
@@ -212,7 +222,10 @@ export class ApprovalStore {
   // Approval only counts if the hash matches what was approved.
   check(id: string, hash: string): CheckResult {
     const req = this.get(id);
-    if (!req) return { result: "not_found" };
+    if (!req) {
+      this.countRefusal("mcp", "not_found");
+      return { result: "not_found" };
+    }
     const outcome: CheckResult =
       req.hash !== hash
         ? { result: "hash_mismatch" }

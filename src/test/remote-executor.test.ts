@@ -51,7 +51,7 @@ test("a spent approval runs the action the gate returned", async (t) => {
   send = reply(200, { result: "consumed", action: gate.action });
   assert.deepEqual(await gate.run(), { ran: true, exitCode: 0 });
   assert.equal(gate.ran(), true);
-  assert.deepEqual(gate.seen, [{ url: "/spend", auth: `Bearer ${credential}`, body: JSON.stringify({ request_id: "r1", hash: hashAction(gate.action) }) }]);
+  assert.deepEqual(gate.seen, [{ url: "/spend", auth: `Bearer ${credential}`, body: JSON.stringify({ request_id: "r1", hash: hashAction(gate.action), command_only: true }) }]);
 });
 
 test("a remote executor runs nothing on a refusal or an unclear answer", async (t) => {
@@ -62,6 +62,7 @@ test("a remote executor runs nothing on a refusal or an unclear answer", async (
   const cases: [string, (res: ServerResponse) => void, string][] = [
     ["not approved", reply(409, { result: "refused", reason: "not_approved" }), "not_approved"],
     ["already spent", reply(409, { result: "refused", reason: "already_consumed" }), "already_consumed"],
+    ["no command", reply(409, { result: "refused", reason: "no_command" }), "no_command"],
     ["wrong credential", reply(401, "missing or wrong credential"), "credential_refused"],
     ["a different action than the hash", reply(200, { ...good, action: evil }), "unclear_answer"],
     ["refused, with an action attached", reply(200, { ...good, result: "refused" }), "unclear_answer"],

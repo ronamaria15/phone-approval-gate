@@ -36,6 +36,7 @@ export function createMcpServer(store: ApprovalStore, notifier: Notifier | null,
           request = store.create(action, ttlMs);
         }
       } catch (err) {
+        store.countRefusal("mcp", "not_created");
         return {
           isError: true,
           content: [{ type: "text", text: (err as Error).message }],

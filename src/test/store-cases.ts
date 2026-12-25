@@ -123,6 +123,20 @@ test("a command too long to show in full on the phone is rejected", (fresh) => {
   assert.throws(() => store.create({ type: "run", target: "t", params, summary: "s" }, 60_000), /too long/);
 });
 
+test("an action whose details cannot be shown in full on the phone is rejected", (fresh) => {
+  const { store } = fresh();
+  for (const change of [{ params: { note: "x".repeat(2000) } }, { target: "x".repeat(2000) }, { type: "x".repeat(2000) },
+    { params: { note: "\u202e".repeat(200) } }]) { // short, but long once escaped
+    assert.throws(() => store.create({ ...action, ...change }, 60_000), /too long/);
+  }
+});
+
+test("a command cannot carry other params, which its owner would not see", (fresh) => {
+  const { store } = fresh();
+  const params = { command: "echo", args: ["hi"], sha: "evil" };
+  assert.throws(() => store.create({ ...action, params }, 60_000), /only command and args/);
+});
+
 // Idempotency keys (ADR 0002).
 
 test("same key and action returns the existing request without a new one", (fresh) => {
@@ -351,6 +365,13 @@ test("a refusal count can only go up by one, even with direct SQL", (fresh) => {
     assert.throws(() => db.all(`UPDATE refusals SET ${change}`), /only go up/, change);
   }
   assert.throws(() => db.all("DELETE FROM refusals"), /cannot be deleted/);
+  // Replacing a row fires no UPDATE or DELETE trigger, so it needs its own.
+  const [row] = db.all<{ day: string; first_at: number; last_at: number }>("SELECT day, first_at, last_at FROM refusals");
+  for (const [count, first, last] of [[1, row.first_at, row.last_at], [2, row.first_at, row.last_at], [9, row.first_at, row.last_at],
+    [3, 0, row.last_at], [3, row.first_at, 0]]) {
+    assert.throws(() => db.all("INSERT OR REPLACE INTO refusals (day, place, reason, count, first_at, last_at) VALUES (?, 'spend', 'wrong_credential', ?, ?, ?)",
+      row.day, count, first, last), /only go up/, `replace with ${count}, ${first}, ${last}`);
+  }
   // A clock that steps back must not stop the count.
   clock.advance(-10);
   store.countRefusal("spend", "wrong_credential");

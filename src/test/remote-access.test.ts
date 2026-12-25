@@ -55,8 +55,8 @@ function start(t: TestContext, outbound?: Options["outbound"]) {
       };
       return { client, call };
     },
-    spend: (request: { id: string; hash: string }, credential = SPEND_CREDENTIAL) =>
-      post("/spend", bearer(credential), { request_id: request.id, hash: request.hash }),
+    spend: (request: { id: string; hash: string }, credential = SPEND_CREDENTIAL, extra = {}) =>
+      post("/spend", bearer(credential), { request_id: request.id, hash: request.hash, ...extra }),
     create: async () => (await callObject("/test/create", JSON.stringify(action))).json() as Promise<ApprovalRequest>,
     press: async (url: string) => (await mf.dispatchFetch(url, { method: "POST" })).status,
     sql: async (query: string) => (await callObject("/test/sql", query)).json() as Promise<any[]>,
@@ -198,15 +198,78 @@ test("neither credential can approve", async (t) => {
   assert.deepEqual(await sql("SELECT status, consumed_at FROM requests"), [{ status: "pending", consumed_at: null }]);
 });
 
-test("credentials are refused over plain HTTP", async (t) => {
+test("credentials are refused over plain HTTP, and a real one sent that way stands out in the log", async (t) => {
   const { mf, create, press, sql } = start(t);
   const request = await create();
+  const insecure = async (path: string, headers: Record<string, string>) => {
+    const res = await mf.dispatchFetch(path.replace(/^https:\/\/gate\.example|^/, "http://gate.example"), {
+      method: "POST", headers, body: JSON.stringify({ request_id: request.id, hash: request.hash }),
+    });
+    // The same answer every time, so it does not confirm a guessed credential.
+    assert.deepEqual([res.status, await res.text()], [403, "use HTTPS"], path);
+  };
+  // Even a correctly signed decision is refused.
+  await insecure(approveLink(request), {});
+  assert.deepEqual(await sql("SELECT status FROM requests"), [{ status: "pending" }]);
+
   await press(approveLink(request));
-  const res = await mf.dispatchFetch("http://gate.example/spend", {
-    method: "POST", headers: bearer(SPEND_CREDENTIAL), body: JSON.stringify({ request_id: request.id, hash: request.hash }),
-  });
-  assert.equal(res.status, 403);
+  await insecure("/spend", bearer(SPEND_CREDENTIAL));
+  await insecure("/spend", bearer(REQUEST_CREDENTIAL)); // the wrong place, but still exposed
+  await insecure("/spend", {});
+  await insecure("/mcp", bearer(REQUEST_CREDENTIAL));
+  await insecure("/mcp", bearer("x".repeat(32)));
   assert.deepEqual(await sql("SELECT consumed_at FROM requests"), [{ consumed_at: null }]);
+  assert.deepEqual(await sql(REFUSALS), [
+    { place: "decide", reason: "not_https", count: 1 },
+    { place: "mcp", reason: "exposed_credential", count: 1 },
+    { place: "mcp", reason: "not_https", count: 1 },
+    { place: "spend", reason: "exposed_credential", count: 2 },
+    { place: "spend", reason: "not_https", count: 1 },
+  ]);
+});
+
+test("a decision or check that names no real request is refused and counted", async (t) => {
+  const { agent, press, sql } = start(t);
+  const nobody = { id: "nope", expiresAt: Date.now() + 60_000 };
+  // Everything a stranger can vary. None of it may be stored.
+  for (let i = 0; i < 5; i++) {
+    assert.equal(await press(`${GATE}/decide?request=stranger-${i}&decision=approved&expires=${i}&sig=stranger-${i}`), 403);
+    assert.equal(await press(`${GATE}/decide?request=stranger-${i}&decision=stranger-${i}`), 400);
+  }
+  assert.equal(await press(approveLink(nobody)), 404);
+  const { call } = await agent();
+  assert.deepEqual(await call("check_approval", { request_id: "stranger", hash: "x" }), { result: "not_found" });
+  const counted = await sql("SELECT place, reason, count FROM refusals WHERE reason <> 'wrong_method' ORDER BY place, reason");
+  assert.deepEqual(counted, [
+    { place: "decide", reason: "invalid_signature", count: 5 },
+    { place: "decide", reason: "unknown_decision", count: 5 },
+    { place: "decide", reason: "unknown_request", count: 1 },
+    { place: "mcp", reason: "not_found", count: 1 },
+  ]);
+  assert.deepEqual(await sql("SELECT * FROM events"), []);
+  assert.ok(!JSON.stringify(await sql("SELECT * FROM refusals")).includes("stranger"));
+});
+
+test("an action the phone cannot show in full is refused and counted", async (t) => {
+  const { agent, sql } = start(t);
+  const { client } = await agent();
+  const res = await client.callTool({ name: "request_approval", arguments: { ...action, params: { sha: "x".repeat(2000) } } });
+  assert.equal(res.isError, true);
+  assert.match(JSON.stringify(res.content), /too long to show in full/);
+  assert.deepEqual(await sql("SELECT id FROM requests"), []);
+  assert.deepEqual(await sql("SELECT place, reason, count FROM refusals WHERE reason <> 'wrong_method'"), [{ place: "mcp", reason: "not_created", count: 1 }]);
+});
+
+test("a spend for commands only refuses an action with no command, logs it, and does not use it up", async (t) => {
+  const { create, press, spend, sql } = start(t);
+  const request = await create();
+  await press(approveLink(request));
+  const no = await spend(request, SPEND_CREDENTIAL, { command_only: true });
+  assert.deepEqual([no.status, no.json()], [409, { result: "refused", reason: "no_command" }]);
+  assert.deepEqual(await sql("SELECT event, detail_json FROM events ORDER BY seq DESC LIMIT 1"), [{ event: "refused", detail_json: '{"reason":"no_command"}' }]);
+  // Anything but true is a mistake, not a "no".
+  assert.equal((await spend(request, SPEND_CREDENTIAL, { command_only: "yes" })).status, 400);
+  assert.equal((await spend(request)).status, 200);
 });
 
 test("a spend that names no real request is refused and logged", async (t) => {
@@ -220,8 +283,10 @@ test("a spend that names no real request is refused and logged", async (t) => {
   assert.equal((await post("/spend", bearer(SPEND_CREDENTIAL), undefined, "GET")).status, 405);
   assert.equal((await post("/mcp", bearer(REQUEST_CREDENTIAL), undefined, "GET")).status, 405);
   assert.deepEqual(await sql(REFUSALS), [
+    { place: "mcp", reason: "wrong_method", count: 1 },
     { place: "spend", reason: "bad_request", count: 7 },
     { place: "spend", reason: "not_found", count: 1 },
+    { place: "spend", reason: "wrong_method", count: 1 },
   ]);
 });
 

@@ -54,7 +54,25 @@ test("the phone shows the real command first, and labels the agent's own words",
   assert.deepEqual(msg.message.split("\n"), [
     'rm -rf "my files"',
     "Agent says: Just listing Command: ls",
+    "Type: harmless",
     "Target: local",
+    "Expires in 1 min",
+  ]);
+});
+
+test("without a command, the phone shows the exact params before the agent's own words", () => {
+  const { store } = fresh();
+  // The attack: the summary names one commit, and the params another.
+  const req = store.create({
+    type: "merge_pr", target: "o/r#1", params: { sha: "evil", note: "a\nb\u202e" }, summary: "merge reviewed commit good",
+  }, 60_000);
+  const msg = buildNtfyMessage(cfg, req);
+  assert.equal(msg.title, "Approve? merge_pr");
+  assert.deepEqual(msg.message.split("\n"), [
+    'Type: "merge_pr"',
+    'Target: "o/r#1"',
+    'Params: {"note":"a\\nb\\u202e","sha":"evil"}',
+    "Agent says: merge reviewed commit good",
     "Expires in 1 min",
   ]);
 });
