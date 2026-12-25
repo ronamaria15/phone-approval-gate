@@ -1,0 +1,44 @@
+import { after, test } from "node:test";
+import assert from "node:assert/strict";
+import { openDatabase } from "../db.js";
+import { fresh, OWNER } from "./helpers.js";
+import { simulate } from "./simulator.js";
+import { storeCases } from "./store-cases.js";
+
+const { mf, callObject } = simulate("test");
+after(() => mf.dispose());
+
+for (const [name, run] of storeCases) {
+  test(`SQLite file: ${name}`, () => run(fresh));
+
+  // Each case gets its own object, so it starts with an empty database.
+  test(`Durable Object: ${name}`, async () => {
+    const res = await callObject("/test/case", name, name);
+    assert.equal(await res.text(), "passed");
+  });
+}
+
+test("both databases have the same tables, triggers, and version", async () => {
+  // Compares the full SQL, so a missing CHECK, UNIQUE, or REFERENCES also
+  // fails. Spacing and comments may differ. Names starting with sqlite_ and
+  // _cf_ belong to SQLite and Cloudflare.
+  const query = "SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name";
+  type Item = { type: string; name: string; tbl_name: string; sql: string | null };
+  const schema = (rows: Item[]) => rows
+    .filter((r) => !/^(sqlite_|_cf_)/.test(r.name))
+    .map((r) => ({ ...r, sql: r.sql?.replace(/--.*$/gm, "").replace(/\s+/g, " ").replace(/ ?([(),;]) ?/g, "$1").trim() }));
+
+  const file = openDatabase(":memory:", OWNER, "Owner");
+  const durable = async (sql: string) => (await callObject("/test/sql", sql, "schema")).json() as Promise<any[]>;
+  const inFile = schema(file.prepare(query).all() as unknown as Item[]);
+  const inObject = schema(await durable(query));
+
+  assert.deepEqual(inFile.map((r) => r.name), [
+    "events", "requests", "users",
+    "events_no_delete", "events_no_update", "requests_consumed_once", "requests_decided_is_final",
+  ]);
+  // The version is the one planned difference: Cloudflare refuses user_version.
+  assert.deepEqual(inObject.filter((r) => r.name !== "schema_version"), inFile);
+  const { user_version } = file.prepare("PRAGMA user_version").get() as { user_version: number };
+  assert.deepEqual(await durable("SELECT version FROM schema_version"), [{ version: user_version }]);
+});

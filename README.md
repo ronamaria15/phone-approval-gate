@@ -55,7 +55,8 @@ Ordered from what we'll build first to what we're aiming for.
 - **Phase 1, step 2 (done in code, not yet tested on a real phone):** ntfy notifications with Approve and Deny buttons, a signed webhook that records the decision, and idempotency keys for retries (ADR 0002).
 - **Phase 1, step 3 (done in code):** SQLite persistence, an append-only audit log, and a `users` table so every decision names its approver (ADR 0003).
 - **Phase 1, step 4 (done in code):** single-use approvals and an executor that runs an action only with a valid, unused approval (ADR 0004).
-- **Next:** hosting so the phone buttons work from anywhere, then the first real gated action from a GitHub Action.
+- **Phase 2, hosting (in progress):** the same rules now also run on a Cloudflare Worker that stores requests and decisions in a Durable Object (ADR 0005). It is tested in Cloudflare's local simulator and not deployed yet.
+- **Next:** remote access for agents and executors, so the phone buttons work from anywhere, then the first real gated action from a GitHub Action.
 
 ## Running a gated action
 
@@ -85,12 +86,22 @@ The server reads configuration from environment variables. Nothing secret is sto
 
 Without `NTFY_TOPIC`, approvals are still created, but no phone notification is sent.
 
+## The Cloudflare Worker
+
+`src/worker.ts` is the hosted version of the gate, still being built. For now it does one thing: it receives the phone's signed decisions at `POST /decide`, stores valid ones, and refuses and logs forged ones. It answers nothing else, because asking, checking, and spending need credentials first (task 2.3).
+
+The rules are not written twice. `ApprovalStore` talks to a small interface in `src/database.ts`, and each kind of storage has an adapter: `src/db.ts` for a SQLite file and `src/durable-db.ts` for the Durable Object. The same test cases, attacks included, run on both.
+
+The Worker uses `WEBHOOK_SECRET`, `OWNER_ID`, and `OWNER_NAME` from the table above. Without a valid `WEBHOOK_SECRET` it refuses everything with status 503.
+
 ## Running the tests
 
 ```bash
 npm install
 npm test
 ```
+
+The tests need Node 22.19 or later, because the Cloudflare simulator (`miniflare`) does. It runs on your computer and needs no Cloudflare account.
 
 ## Architecture (planned)
 

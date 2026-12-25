@@ -142,6 +142,13 @@ Two details matter for safety:
 
 The interface is synchronous on purpose. It fits a move to Render **with a paid disk**. It does not fit Render Postgres or D1, which are asynchronous. Supporting those would mean making the whole store `async`, which is not worth doing for a move that may never happen.
 
+**As built in task 2.2a.** The design above was followed, with these details added:
+
+- Transactions must not be nested. SQLite refuses a `BEGIN` inside another, so each store method opens exactly one.
+- The Durable Object checks `WEBHOOK_SECRET` itself, as well as the Worker. An empty key would let anyone sign an approval, so the object does not rely on its caller.
+- The tests use `miniflare` 5.20261217.1, because `npm audit` reported known vulnerabilities in the packages that version 4 installs [checked 2026-12-25]. It is used only for tests, and is never deployed.
+- Task 2.5 must deploy `dist/worker.js` with the settings the tests use (`src/test/simulator.ts`): the `nodejs_compat` flag, the same compatibility date, and a `GATE` binding to the SQLite-backed class `Gate`. The files in `dist/test` must never be deployed: they can create requests without a credential.
+
 ### Switching hosts safely
 
 If two hosts are live with copies of the same approval, each could allow it to be spent once. That is two uses of one approval. So never run both, and never copy live approvals:
