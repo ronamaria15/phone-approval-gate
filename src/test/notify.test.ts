@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { Action } from "../approvals.js";
 import { buildNtfyMessage, NtfyNotifier, type NtfyConfig } from "../notify.js";
-import { fresh } from "./helpers.js";
+import { collectGarbage, fresh } from "./helpers.js";
 
 const cfg: NtfyConfig = {
   server: "https://ntfy.example",
@@ -157,4 +157,17 @@ test("a hung ntfy server or a redirect is a failure, and the links go nowhere el
   assert.equal(await new NtfyNotifier({ ...cfg, server: `${base}/redirect` }).notify(req), false);
   await assert.rejects(new NtfyNotifier({ ...cfg, server: `${base}/hang` }, fetch, 100).notify(req), { name: "TimeoutError" });
   assert.deepEqual(seen, ["/redirect", "/hang"]);
+});
+
+test("a notification stops waiting at its limit, even after garbage collection or if fetch ignores being cancelled", async (t) => {
+  const server = createServer((_req, res) => { setTimeout(() => res.end(), 1_000); });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const collecting = setInterval(collectGarbage, 50);
+  t.after(() => { clearInterval(collecting); server.closeAllConnections(); server.close(); });
+  const late = { ...cfg, server: `http://127.0.0.1:${(server.address() as AddressInfo).port}` };
+  const req = fresh().store.create(action, 60_000);
+  const deaf = ((url: string, init?: RequestInit) => fetch(url, { ...init, signal: undefined })) as typeof fetch;
+  for (const fetchImpl of [fetch, deaf]) {
+    await assert.rejects(new NtfyNotifier(late, fetchImpl, 300).notify(req), { name: "TimeoutError" });
+  }
 });

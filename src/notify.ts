@@ -1,6 +1,7 @@
 import type { ApprovalRequest } from "./approvals.js";
 import { commandOf, describeAction, describeSummary } from "./command.js";
 import { signDecision } from "./sign.js";
+import { withTimeLimit } from "./time-limit.js";
 
 export interface NtfyConfig {
   server: string;          // e.g. https://ntfy.sh
@@ -49,13 +50,15 @@ export class NtfyNotifier implements Notifier {
   async notify(request: ApprovalRequest): Promise<boolean> {
     const headers: Record<string, string> = { "Content-Type": "application/json" };
     if (this.cfg.token) headers.Authorization = `Bearer ${this.cfg.token}`;
-    const res = await this.fetchImpl(this.cfg.server, {
-      method: "POST",
-      headers,
-      body: JSON.stringify(buildNtfyMessage(this.cfg, request)),
-      redirect: "manual", // the message holds working Approve links, so it goes nowhere else
-      signal: AbortSignal.timeout(this.timeoutMs),
+    return withTimeLimit(this.timeoutMs, async (signal) => {
+      const res = await this.fetchImpl(this.cfg.server, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(buildNtfyMessage(this.cfg, request)),
+        redirect: "manual", // the message holds working Approve links, so it goes nowhere else
+        signal,
+      });
+      return res.ok;
     });
-    return res.ok;
   }
 }

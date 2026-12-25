@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { hashAction, type Action } from "../approvals.js";
 import { runRemotely } from "../remote-exec.js";
+import { collectGarbage } from "./helpers.js";
 
 const GATE = "https://gate.example";
 const credential = "p".repeat(32);
@@ -96,6 +97,30 @@ test("a slow gate means no, whether it never answers or never finishes", async (
   partial = true;
   assert.deepEqual(await gate.run({ timeoutMs: 100 }), refused("gate_unreachable"));
   assert.equal(gate.ran(), false);
+});
+
+test("a valid answer that finishes after the limit never runs the command", async (t) => {
+  // The gate starts its answer at once, but sends the valid part too late.
+  let finished = Promise.resolve();
+  const gate = await start(t, (res) => {
+    res.writeHead(200);
+    res.write(" ");
+    const collecting = setInterval(collectGarbage, 50);
+    finished = new Promise((resolve) => setTimeout(() => {
+      clearInterval(collecting);
+      res.end(JSON.stringify({ result: "consumed", action: gate.action }), () => resolve());
+    }, 1_000));
+  });
+  // The second fetch ignores being cancelled, so the limit must hold without it.
+  const deaf = ((_url: string, init?: RequestInit) => fetch(gate.local, { ...init, signal: undefined })) as typeof fetch;
+  for (const opts of [{}, { fetchImpl: deaf }]) {
+    const began = performance.now();
+    assert.deepEqual(await gate.run({ timeoutMs: 300, ...opts }), refused("gate_unreachable"));
+    assert.ok(performance.now() - began < 900, "it stopped waiting before the late answer");
+    await finished;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(gate.ran(), false);
+  }
 });
 
 test("an unreachable gate means no", async (t) => {

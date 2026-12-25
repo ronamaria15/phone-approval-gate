@@ -3,6 +3,7 @@ import { hashAction } from "./approvals.js";
 import { commandOf } from "./command.js";
 import { httpsOrigin, isValidCredential } from "./config.js";
 import { runCommand, type GateOutcome } from "./gate-exec.js";
+import { withTimeLimit } from "./time-limit.js";
 
 // The only two answers that mean something. Anything else is unclear.
 const Consumed = z.object({
@@ -33,15 +34,17 @@ export async function runRemotely(opts: {
   let status: number;
   let text: string;
   try {
-    const res = await fetchImpl(`${origin}/spend`, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${credential}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ request_id: requestId, hash, command_only: true }),
-      redirect: "error", // never carry the credential to another address
-      signal: AbortSignal.timeout(timeoutMs), // covers reading the body too
-    });
-    status = res.status;
-    text = await res.text();
+    // The limit covers reading the whole answer, not only its start.
+    ({ status, text } = await withTimeLimit(timeoutMs, async (signal) => {
+      const res = await fetchImpl(`${origin}/spend`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${credential}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ request_id: requestId, hash, command_only: true }),
+        redirect: "error", // never carry the credential to another address
+        signal,
+      });
+      return { status: res.status, text: await res.text() };
+    }));
   } catch {
     return no("gate_unreachable");
   }
