@@ -12,7 +12,7 @@ Work from top to bottom, one task per PR. **Owner** marks steps only the owner c
 
 ## Milestone 2: Buttons that work from anywhere
 
-- [ ] **2.1 Compare hosting options in an ADR.** The server uses a SQLite file, a local MCP connection, and an executor that opens the same file. The options differ in how much of that must change:
+- [x] **2.1 Compare hosting options in an ADR.** The server uses a SQLite file, a local MCP connection, and an executor that opens the same file. The options differ in how much of that must change:
   - A small always-on server with a disk keeps SQLite and most of the code. It needs upkeep and may cost a little each month.
   - Cloudflare Workers needs less upkeep, but has no local disk, so storage must move to D1 or Durable Objects.
   - Done when: the ADR compares current prices, the code changes needed, and how secrets are stored, and recommends one. Status is `Proposed`.
