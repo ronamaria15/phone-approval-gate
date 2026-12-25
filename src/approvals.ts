@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
-import type { DatabaseSync } from "node:sqlite";
 import { MAX_COMMAND_LENGTH, commandOf, describeCommand } from "./command.js";
+import type { GateDatabase } from "./database.js";
 
 // An action is structured data, not free text. The agent describes exactly
 // what it wants to do; the approval is bound to that exact description.
@@ -98,17 +98,23 @@ function refusalReason(row: RequestRow, hash: string, now: number) {
   return "not_approved" as const;
 }
 
+// Every change and its audit event share one transaction, so neither is ever
+// saved without the other (ADR 0005). A refusal is logged and returned, never
+// thrown, because an error would undo its log entry too.
 export class ApprovalStore {
-  constructor(private db: DatabaseSync, private now: () => number = Date.now) {}
+  constructor(private db: GateDatabase, private now: () => number = Date.now) {}
 
   // Writes one audit row. Only ever inserts; the database forbids updates and deletes.
   logEvent(requestId: string, actorId: string | null, event: string, detail?: unknown): void {
-    this.db
-      .prepare("INSERT INTO events (request_id, actor_id, event, detail_json, at) VALUES (?, ?, ?, ?, ?)")
-      .run(requestId, actorId, event, detail === undefined ? null : JSON.stringify(detail), this.now());
+    this.db.all("INSERT INTO events (request_id, actor_id, event, detail_json, at) VALUES (?, ?, ?, ?, ?)",
+      requestId, actorId, event, detail === undefined ? null : JSON.stringify(detail), this.now());
   }
 
   create(action: Action, ttlMs: number, idempotencyKey: string | null = null): ApprovalRequest {
+    return this.db.transaction(() => this.insert(action, ttlMs, idempotencyKey));
+  }
+
+  private insert(action: Action, ttlMs: number, idempotencyKey: string | null): ApprovalRequest {
     const command = commandOf(action.params); // throws if malformed
     if (command && describeCommand(command).length > MAX_COMMAND_LENGTH) {
       throw new Error("command is too long to show in full on the phone; put it in a script");
@@ -116,12 +122,11 @@ export class ApprovalStore {
     const createdAt = this.now();
     const id = randomUUID();
     const hash = hashAction(action);
-    this.db
-      .prepare(`INSERT INTO requests
+    this.db.all(`INSERT INTO requests
         (id, action_type, target, params_json, summary, hash, idempotency_key, status, created_at, expires_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`)
-      .run(id, action.type, action.target, canonical(action.params), action.summary, hash,
-        idempotencyKey, createdAt, createdAt + ttlMs);
+        VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
+      id, action.type, action.target, canonical(action.params), action.summary, hash,
+      idempotencyKey, createdAt, createdAt + ttlMs);
     this.logEvent(id, null, "requested", { type: action.type, target: action.target, idempotency_key: idempotencyKey });
     return this.get(id)!;
   }
@@ -130,21 +135,21 @@ export class ApprovalStore {
   // retry does not create a second question. A key reused for a different
   // action is rejected, never silently matched to the wrong request.
   createWithKey(action: Action, ttlMs: number, key: string): { request: ApprovalRequest; reused: boolean } {
-    const row = this.db
-      .prepare("SELECT * FROM requests WHERE idempotency_key = ?")
-      .get(key) as RequestRow | undefined;
-    if (row) {
-      if (row.hash !== hashAction(action)) {
-        throw new Error("idempotency_key already used for a different action");
+    return this.db.transaction(() => {
+      const [row] = this.db.all<RequestRow>("SELECT * FROM requests WHERE idempotency_key = ?", key);
+      if (row) {
+        if (row.hash !== hashAction(action)) {
+          throw new Error("idempotency_key already used for a different action");
+        }
+        this.logEvent(row.id, null, "reused", { idempotency_key: key });
+        return { request: toRequest(row), reused: true };
       }
-      this.logEvent(row.id, null, "reused", { idempotency_key: key });
-      return { request: toRequest(row), reused: true };
-    }
-    return { request: this.create(action, ttlMs, key), reused: false };
+      return { request: this.insert(action, ttlMs, key), reused: false };
+    });
   }
 
   get(id: string): ApprovalRequest | undefined {
-    const row = this.db.prepare("SELECT * FROM requests WHERE id = ?").get(id) as RequestRow | undefined;
+    const [row] = this.db.all<RequestRow>("SELECT * FROM requests WHERE id = ?", id);
     return row ? toRequest(row) : undefined;
   }
 
@@ -152,37 +157,39 @@ export class ApprovalStore {
   // trigger both enforce this, so a second decision changes nothing.
   decide(id: string, decision: "approved" | "denied", approverId: string, via = "phone"): boolean {
     const now = this.now();
-    const result = this.db
-      .prepare(`UPDATE requests
+    return this.db.transaction(() => {
+      const changed = this.db.all(`UPDATE requests
         SET status = ?, decided_at = ?, decided_via = ?, approver_id = ?
-        WHERE id = ? AND status = 'pending' AND expires_at > ?`)
-      .run(decision, now, via, approverId, id, now);
-    if (result.changes !== 1) return false;
-    this.logEvent(id, approverId, "decided", { decision, via });
-    return true;
+        WHERE id = ? AND status = 'pending' AND expires_at > ?
+        RETURNING id`, decision, now, via, approverId, id, now);
+      if (changed.length !== 1) return false;
+      this.logEvent(id, approverId, "decided", { decision, via });
+      return true;
+    });
   }
 
   // ADR 0004: spend an approval. Succeeds at most once per request; the
   // WHERE clause and the trigger both guard against a second use.
   consume(id: string, hash: string): ConsumeResult {
     const now = this.now();
-    const row = this.db.prepare("SELECT * FROM requests WHERE id = ?").get(id) as RequestRow | undefined;
-    if (!row) return { result: "refused", reason: "not_found" };
+    return this.db.transaction((): ConsumeResult => {
+      const [row] = this.db.all<RequestRow>("SELECT * FROM requests WHERE id = ?", id);
+      if (!row) return { result: "refused", reason: "not_found" };
 
-    const result = this.db
-      .prepare(`UPDATE requests SET consumed_at = ?
+      const changed = this.db.all(`UPDATE requests SET consumed_at = ?
         WHERE id = ? AND hash = ? AND status = 'approved'
-          AND consumed_at IS NULL AND expires_at > ?`)
-      .run(now, id, hash, now);
+          AND consumed_at IS NULL AND expires_at > ?
+        RETURNING id`, now, id, hash, now);
 
-    if (result.changes === 1) {
-      this.logEvent(id, null, "consumed", { hash });
-      return { result: "consumed" };
-    }
+      if (changed.length === 1) {
+        this.logEvent(id, null, "consumed", { hash });
+        return { result: "consumed" };
+      }
 
-    const reason = refusalReason(row, hash, now);
-    this.logEvent(id, null, "refused", { reason });
-    return { result: "refused", reason };
+      const reason = refusalReason(row, hash, now);
+      this.logEvent(id, null, "refused", { reason });
+      return { result: "refused", reason };
+    });
   }
 
   // The status the outside world should see. Expiry is computed from time,

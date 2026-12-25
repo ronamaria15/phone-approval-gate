@@ -2,8 +2,9 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { ApprovalStore } from "./approvals.js";
-import { openDatabase } from "./db.js";
+import { openDatabase, sqliteFile } from "./db.js";
 import { NtfyNotifier, type Notifier, type NtfyConfig } from "./notify.js";
+import { isValidSecret } from "./sign.js";
 import { createWebhookServer } from "./webhook.js";
 
 // IMPORTANT: over stdio, stdout is the MCP protocol channel.
@@ -12,8 +13,8 @@ const log = (msg: string) => console.error(`[phone-agent-gate] ${msg}`);
 
 // Configuration comes from environment variables, never from source code.
 const env = process.env;
-const secret = env.WEBHOOK_SECRET ?? "";
-if (secret.length < 32) {
+const secret = env.WEBHOOK_SECRET;
+if (!isValidSecret(secret)) {
   log("WEBHOOK_SECRET must be set and at least 32 characters. Refusing to start.");
   process.exit(1);
 }
@@ -40,7 +41,7 @@ if (env.NTFY_TOPIC) {
 // every decision made through the phone buttons.
 const ownerId = env.OWNER_ID ?? "owner";
 const db = openDatabase(env.DB_PATH ?? "./approvals.db", ownerId, env.OWNER_NAME ?? "Owner");
-const store = new ApprovalStore(db);
+const store = new ApprovalStore(sqliteFile(db));
 const DEFAULT_TTL_MINUTES = 30;
 
 const server = new McpServer({ name: "phone-agent-gate", version: "0.2.0" });

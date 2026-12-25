@@ -1,0 +1,35 @@
+import { ApprovalStore } from "../approvals.js";
+import { openDurableDatabase, type DurableStorage } from "../durable-db.js";
+import { Gate as DeployedGate, type Env } from "../worker.js";
+import { OWNER, storeCases, testClock } from "./store-cases.js";
+
+// Only for tests: never deploy this file. It runs the real Worker unchanged,
+// and gives the Durable Object extra calls that seed and inspect it. The
+// Worker never forwards these paths, so only a test holding the object can.
+export { default } from "../worker.js";
+
+export class Gate extends DeployedGate {
+  constructor(private testState: { storage: DurableStorage }, env: Env) {
+    super(testState, env);
+  }
+
+  async fetch(request: Request): Promise<Response> {
+    const { pathname } = new URL(request.url);
+    const db = openDurableDatabase(this.testState.storage, OWNER, "Owner");
+    if (pathname === "/test/create") {
+      return Response.json(new ApprovalStore(db).create(await request.json() as never, 60 * 60_000));
+    }
+    if (pathname === "/test/sql") return Response.json(db.all(await request.text()));
+    if (pathname === "/test/case") {
+      const name = await request.text();
+      const clock = testClock();
+      try {
+        storeCases.get(name)!(() => ({ db, store: new ApprovalStore(db, clock.now), clock }));
+        return new Response("passed");
+      } catch (err) {
+        return new Response((err as Error).stack, { status: 500 });
+      }
+    }
+    return super.fetch(request);
+  }
+}

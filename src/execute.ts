@@ -1,5 +1,5 @@
 import { parseArgs } from "node:util";
-import { openDatabase } from "./db.js";
+import { openDatabase, sqliteFile } from "./db.js";
 import { ApprovalStore } from "./approvals.js";
 import { runGated } from "./gate-exec.js";
 
@@ -19,7 +19,7 @@ const env = process.env;
 try {
   const opts = parse(process.argv.slice(2));
   const db = openDatabase(env.DB_PATH ?? "./approvals.db", env.OWNER_ID ?? "owner", env.OWNER_NAME ?? "Owner");
-  const outcome = runGated(new ApprovalStore(db), opts);
+  const outcome = runGated(new ApprovalStore(sqliteFile(db)), opts);
   db.close();
   if (!outcome.ran) {
     console.error(`[phone-agent-gate] refused: ${outcome.reason}. Nothing was run.`);

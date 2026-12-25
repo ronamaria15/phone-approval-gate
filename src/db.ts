@@ -1,4 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
+import type { GateDatabase } from "./database.js";
 
 export const SCHEMA_VERSION = 2;
 
@@ -79,4 +80,23 @@ export function openDatabase(path: string, ownerId: string, ownerName: string): 
   db.prepare("INSERT OR IGNORE INTO users (id, display_name, created_at) VALUES (?, ?, ?)")
     .run(ownerId, ownerName, Date.now());
   return db;
+}
+
+// Lets the store use a SQLite file. IMMEDIATE takes the write lock before the
+// first read, so the server and the executor cannot both act on the same row.
+export function sqliteFile(db: DatabaseSync): GateDatabase {
+  return {
+    all: <Row>(sql: string, ...params: (string | number | null)[]) => db.prepare(sql).all(...params) as Row[],
+    transaction(work) {
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        const result = work();
+        db.exec("COMMIT");
+        return result;
+      } catch (err) {
+        db.exec("ROLLBACK");
+        throw err;
+      }
+    },
+  };
 }

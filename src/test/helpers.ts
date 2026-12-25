@@ -1,13 +1,12 @@
 import { ApprovalStore } from "../approvals.js";
-import { openDatabase } from "../db.js";
+import { openDatabase, sqliteFile } from "../db.js";
+import { OWNER, testClock, type TestStore } from "./store-cases.js";
 
-export const OWNER = "owner";
+export { OWNER };
 
 // A fresh in-memory store with an injectable clock.
-export function fresh(start = 1_000_000) {
-  let t = start;
-  const clock = { now: () => t, advance: (ms: number) => (t += ms) };
-  const db = openDatabase(":memory:", OWNER, "Owner");
-  const store = new ApprovalStore(db, clock.now);
-  return { db, store, clock };
+export function fresh(): TestStore {
+  const clock = testClock();
+  const db = sqliteFile(openDatabase(":memory:", OWNER, "Owner"));
+  return { db, store: new ApprovalStore(db, clock.now), clock };
 }

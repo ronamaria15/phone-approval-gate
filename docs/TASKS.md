@@ -18,7 +18,7 @@ Work from top to bottom, one task per PR. **Owner** marks steps only the owner c
   - Done when: the ADR compares current prices, the code changes needed, and how secrets are stored, and recommends one. Status is `Proposed`.
   - Needs: 1.1
 - [x] **2.2 Owner: choose the host and create the account.** Cloudflare, on the Free plan (ADR 0005). Do not create a key: a Claude session that holds one could approve its own requests.
-- [ ] **2.2a Store requests and decisions on Cloudflare.** Follow ADR 0005: a database interface, with one adapter for the SQLite file and one for a Durable Object, and a Worker that receives the phone's decisions.
+- [x] **2.2a Store requests and decisions on Cloudflare.** Follow ADR 0005: a database interface, with one adapter for the SQLite file and one for a Durable Object, and a Worker that receives the phone's decisions.
   - Done when: the same store tests, including the attacks, pass on both adapters, with Cloudflare's local simulator for the Durable Object. A signed decision sent to the Worker is stored, and a forged one is refused and logged. Each change and its audit event are saved together or not at all. The shipped migrations are unchanged, and a test shows that both databases have the same tables and triggers.
   - Needs: 2.2
 - [ ] **2.3 Let remote agents and executors use the gate over HTTPS.**
