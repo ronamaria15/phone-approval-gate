@@ -110,6 +110,15 @@ export class ApprovalStore {
       requestId, actorId, event, detail === undefined ? null : JSON.stringify(detail), this.now());
   }
 
+  // ADR 0006: a refusal that belongs to no request, such as a wrong credential.
+  // Counted, not listed, so a stranger cannot fill the database.
+  countRefusal(place: string, reason: string): void {
+    const now = this.now();
+    this.db.all(`INSERT INTO refusals (day, place, reason, count, first_at, last_at) VALUES (?, ?, ?, 1, ?, ?)
+        ON CONFLICT (day, place, reason) DO UPDATE SET count = count + 1, last_at = MAX(last_at, excluded.last_at)`,
+      new Date(now).toISOString().slice(0, 10), place, reason, now, now);
+  }
+
   create(action: Action, ttlMs: number, idempotencyKey: string | null = null): ApprovalRequest {
     return this.db.transaction(() => this.insert(action, ttlMs, idempotencyKey));
   }

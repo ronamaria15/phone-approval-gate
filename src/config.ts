@@ -1,0 +1,56 @@
+import type { NtfyConfig } from "./notify.js";
+
+export interface WorkerSettings {
+  WEBHOOK_SECRET?: string;
+  REQUEST_CREDENTIAL?: string;
+  SPEND_CREDENTIAL?: string;
+  NTFY_TOPIC?: string;
+  NTFY_TOKEN?: string;
+  NTFY_SERVER?: string;
+  PUBLIC_BASE_URL?: string;
+}
+
+// No spaces or line breaks: a header would drop them, so two secrets that look
+// different here could be the same when used.
+export function isValidCredential(value: string | undefined): value is string {
+  return value !== undefined && /^[\x21-\x7e]{32,}$/.test(value);
+}
+
+// Exactly "https://host" (a final slash is fine), or an error naming the setting.
+export function httpsOrigin(name: string, value: string | undefined): string {
+  const url = value !== undefined && URL.canParse(value) ? new URL(value) : null;
+  if (url?.protocol !== "https:" || url.href !== `${url.origin}/`) {
+    throw new Error(`${name} must be an address like https://gate.example, with nothing after it`);
+  }
+  return url.origin;
+}
+
+// Reads the hosted gate's settings, or throws. Errors name a setting and never
+// show its value.
+export function readConfig(env: WorkerSettings) {
+  const secret = (name: "WEBHOOK_SECRET" | "REQUEST_CREDENTIAL" | "SPEND_CREDENTIAL" | "NTFY_TOPIC" | "NTFY_TOKEN") => {
+    const value = env[name];
+    if (!isValidCredential(value)) throw new Error(`${name} must be set, with at least 32 characters and no spaces`);
+    return value;
+  };
+  const webhookSecret = secret("WEBHOOK_SECRET");
+  const requestCredential = secret("REQUEST_CREDENTIAL");
+  const spendCredential = secret("SPEND_CREDENTIAL");
+  // Messages to the phone hold working Approve links, so whoever knows the
+  // topic can approve. It is a secret like the others.
+  const topic = secret("NTFY_TOPIC");
+  const token = env.NTFY_TOKEN === undefined ? undefined : secret("NTFY_TOKEN");
+
+  const all = [webhookSecret, requestCredential, spendCredential, topic, token];
+  if (new Set(all).size !== all.length) {
+    throw new Error("WEBHOOK_SECRET, REQUEST_CREDENTIAL, SPEND_CREDENTIAL, NTFY_TOPIC, and NTFY_TOKEN must all be different");
+  }
+  const ntfy: NtfyConfig = {
+    server: httpsOrigin("NTFY_SERVER", env.NTFY_SERVER ?? "https://ntfy.sh"),
+    topic,
+    token,
+    publicBaseUrl: httpsOrigin("PUBLIC_BASE_URL", env.PUBLIC_BASE_URL),
+    secret: webhookSecret,
+  };
+  return { webhookSecret, requestCredential, spendCredential, ntfy };
+}

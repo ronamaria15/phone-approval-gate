@@ -324,3 +324,35 @@ test("a spend that cannot be logged does not succeed or use up the approval", (f
   assert.throws(() => store.consume(req.id, req.hash), /log is broken/);
   assert.equal(store.get(req.id)?.consumedAt, undefined);
 });
+
+// Refusals that belong to no request (ADR 0006).
+
+test("refusals are counted per day, place, and reason", (fresh) => {
+  const { store, db, clock } = fresh();
+  store.countRefusal("spend", "wrong_credential");
+  clock.advance(5);
+  store.countRefusal("spend", "wrong_credential");
+  store.countRefusal("mcp", "missing_credential");
+  clock.advance(24 * 60 * 60_000);
+  store.countRefusal("spend", "wrong_credential");
+  assert.deepEqual(db.all("SELECT day, place, reason, count, last_at - first_at AS ms FROM refusals ORDER BY day, place").map((r) => ({ ...r as object })), [
+    { day: "1970-01-01", place: "mcp", reason: "missing_credential", count: 1, ms: 0 },
+    { day: "1970-01-01", place: "spend", reason: "wrong_credential", count: 2, ms: 5 },
+    { day: "1970-01-02", place: "spend", reason: "wrong_credential", count: 1, ms: 0 },
+  ]);
+});
+
+test("a refusal count can only go up by one, even with direct SQL", (fresh) => {
+  const { store, db, clock } = fresh();
+  store.countRefusal("spend", "wrong_credential");
+  store.countRefusal("spend", "wrong_credential");
+  for (const change of ["count = 1", "count = 2", "count = 9", "count = 3, day = 'x'", "count = 3, place = 'x'",
+    "count = 3, reason = 'x'", "count = 3, first_at = 0", "count = 3, last_at = 0"]) {
+    assert.throws(() => db.all(`UPDATE refusals SET ${change}`), /only go up/, change);
+  }
+  assert.throws(() => db.all("DELETE FROM refusals"), /cannot be deleted/);
+  // A clock that steps back must not stop the count.
+  clock.advance(-10);
+  store.countRefusal("spend", "wrong_credential");
+  assert.equal(db.all<{ count: number }>("SELECT count FROM refusals")[0].count, 3);
+});

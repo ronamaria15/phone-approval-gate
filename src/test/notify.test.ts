@@ -1,5 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import type { Action } from "../approvals.js";
 import { buildNtfyMessage, NtfyNotifier, type NtfyConfig } from "../notify.js";
 import { fresh } from "./helpers.js";
@@ -71,4 +73,20 @@ test("a long target cannot push the message past ntfy's 4096-byte limit", () => 
     type: "run", target: "é".repeat(5000), params: { command: "echo", args: ["x".repeat(900)] }, summary: "é".repeat(200),
   }, 60_000);
   assert.ok(Buffer.byteLength(buildNtfyMessage(cfg, req).message) < 4096);
+});
+
+test("a hung ntfy server or a redirect is a failure, and the links go nowhere else", async (t) => {
+  const seen: string[] = [];
+  const server = createServer((req, res) => {
+    seen.push(req.url!);
+    if (req.url === "/redirect") res.writeHead(307, { Location: "/elsewhere" }).end();
+    else if (req.url !== "/hang") res.end();
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const req = fresh().store.create(action, 60_000);
+  assert.equal(await new NtfyNotifier({ ...cfg, server: `${base}/redirect` }).notify(req), false);
+  await assert.rejects(new NtfyNotifier({ ...cfg, server: `${base}/hang` }, fetch, 100).notify(req), { name: "TimeoutError" });
+  assert.deepEqual(seen, ["/redirect", "/hang"]);
 });

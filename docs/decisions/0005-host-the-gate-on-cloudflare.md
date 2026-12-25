@@ -147,7 +147,9 @@ The interface is synchronous on purpose. It fits a move to Render **with a paid 
 - Transactions must not be nested. SQLite refuses a `BEGIN` inside another, so each store method opens exactly one.
 - The Durable Object checks `WEBHOOK_SECRET` itself, as well as the Worker. An empty key would let anyone sign an approval, so the object does not rely on its caller.
 - The tests use `miniflare` 5.20261217.1, because `npm audit` reported known vulnerabilities in the packages that version 4 installs [checked 2026-12-25]. It is used only for tests, and is never deployed.
-- Task 2.5 must deploy `dist/worker.js` with the settings the tests use (`src/test/simulator.ts`): the `nodejs_compat` flag, the same compatibility date, and a `GATE` binding to the SQLite-backed class `Gate`. The files in `dist/test` must never be deployed: they can create requests without a credential.
+- Task 2.5 must deploy `dist/bundled/worker.js` (changed in task 2.3, see below) with the settings the tests use (`src/test/simulator.ts`): the `nodejs_compat` flag, the same compatibility date, and a `GATE` binding to the SQLite-backed class `Gate`. The files in `dist/test` and `dist/bundled/test` must never be deployed: they can create requests without a credential.
+
+**As built in task 2.3.** [ADR 0006](0006-remote-access.md) records the details. Two things differ from this ADR: the project stays on version 1 of the MCP SDK instead of using `createMcpHandler`, and the build now makes one bundled file to deploy. The credentials are named `REQUEST_CREDENTIAL` and `SPEND_CREDENTIAL`.
 
 ### Switching hosts safely
 

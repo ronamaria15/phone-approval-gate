@@ -55,8 +55,8 @@ Ordered from what we'll build first to what we're aiming for.
 - **Phase 1, step 2 (done in code, not yet tested on a real phone):** ntfy notifications with Approve and Deny buttons, a signed webhook that records the decision, and idempotency keys for retries (ADR 0002).
 - **Phase 1, step 3 (done in code):** SQLite persistence, an append-only audit log, and a `users` table so every decision names its approver (ADR 0003).
 - **Phase 1, step 4 (done in code):** single-use approvals and an executor that runs an action only with a valid, unused approval (ADR 0004).
-- **Phase 2, hosting (in progress):** the same rules now also run on a Cloudflare Worker that stores requests and decisions in a Durable Object (ADR 0005). It is tested in Cloudflare's local simulator and not deployed yet.
-- **Next:** remote access for agents and executors, so the phone buttons work from anywhere, then the first real gated action from a GitHub Action.
+- **Phase 2, hosting (in progress):** the same rules now also run on a Cloudflare Worker that stores requests and decisions in a Durable Object (ADR 0005). Remote agents can ask and check over HTTPS, and a remote executor can spend an approval (ADR 0006). It is tested in Cloudflare's local simulator and not deployed yet.
+- **Next:** limits against abuse, then deployment, so the phone buttons work from anywhere, then the first real gated action from a GitHub Action.
 
 ## Running a gated action
 
@@ -68,9 +68,15 @@ The command is part of the approval, as `params: {"command": "npm", "args": ["pu
 
 It runs only if the approval is approved, unexpired, unused, and matches the hash. Otherwise it's refused with exit code 2, and nothing runs.
 
+### When the gate is on another machine
+
+Set `GATE_URL` to the hosted gate's address and `SPEND_CREDENTIAL` to its spend credential, then run the same command. The executor spends the approval over HTTPS and runs the action that comes back in the same answer, after checking it against the hash.
+
+If the gate cannot be reached, takes longer than 15 seconds, redirects, or answers in any unexpected way, nothing runs. It does not try again. If the answer to a successful spend was lost, that approval is used up, so ask for a new one. An action with no command is also spent and then refused, because this executor only runs commands. The approved command never sees `SPEND_CREDENTIAL` in its environment.
+
 ## Configuration
 
-The server reads configuration from environment variables. Nothing secret is stored in code.
+The local server reads configuration from environment variables. Nothing secret is stored in code.
 
 | Variable | Required | Purpose |
 |---|---|---|
@@ -88,11 +94,46 @@ Without `NTFY_TOPIC`, approvals are still created, but no phone notification is 
 
 ## The Cloudflare Worker
 
-`src/worker.ts` is the hosted version of the gate, still being built. For now it does one thing: it receives the phone's signed decisions at `POST /decide`, stores valid ones, and refuses and logs forged ones. It answers nothing else, because asking, checking, and spending need credentials first (task 2.3).
+`src/worker.ts` is the hosted version of the gate. It answers three addresses and nothing else:
+
+| Address | Who calls it | What it needs |
+|---|---|---|
+| `POST /mcp` | The agent, with the tools `request_approval` and `check_approval` | `Authorization: Bearer <REQUEST_CREDENTIAL>` |
+| `POST /spend` | The executor, with `{"request_id": "...", "hash": "..."}` | `Authorization: Bearer <SPEND_CREDENTIAL>` |
+| `POST /decide` | The phone's buttons | The signature in the link |
+
+A successful spend answers 200 with `{"result": "consumed", "action": {...}}`. A refusal answers `{"result": "refused", "reason": "..."}` with status 409, or 400 if the request makes no sense. A missing or wrong credential always gets the same 401.
 
 The rules are not written twice. `ApprovalStore` talks to a small interface in `src/database.ts`, and each kind of storage has an adapter: `src/db.ts` for a SQLite file and `src/durable-db.ts` for the Durable Object. The same test cases, attacks included, run on both.
 
-The Worker uses `WEBHOOK_SECRET`, `OWNER_ID`, and `OWNER_NAME` from the table above. Without a valid `WEBHOOK_SECRET` it refuses everything with status 503.
+### Worker settings
+
+| Setting | Required | Purpose |
+|---|---|---|
+| `WEBHOOK_SECRET` | yes | Signs the Approve and Deny links |
+| `REQUEST_CREDENTIAL` | yes | Lets an agent ask and check |
+| `SPEND_CREDENTIAL` | yes | Lets an executor spend an approval |
+| `NTFY_TOPIC` | yes | The topic your phone subscribes to. ntfy allows letters, digits, `-`, and `_`, up to 64 characters |
+| `PUBLIC_BASE_URL` | yes | The Worker's own `https://` address, with nothing after the host |
+| `NTFY_TOKEN` | no | Access token for ntfy |
+| `NTFY_SERVER` | no | Defaults to `https://ntfy.sh`. Must be `https://` |
+| `OWNER_ID`, `OWNER_NAME` | no | As in the table above |
+
+The first four, and `NTFY_TOKEN` if set, must each be at least 32 characters with no spaces, and all different. `openssl rand -hex 32` makes a good one; run it once for each. If anything is missing, weak, or shared, the Worker refuses everything with status 503, and its log names the setting without showing the value.
+
+### Connecting Claude
+
+Add a custom connector with the address `https://<your worker>/mcp` and a request header named `authorization` with the value `Bearer <REQUEST_CREDENTIAL>`. Claude's [connector guide](https://claude.com/docs/connectors/custom/remote-mcp) shows where (checked 2026-12-25). Never give Claude the spend credential. We have not tried this with a deployed gate yet.
+
+### Finding refused callers
+
+Refusals that belong to a request are in the `events` table with everything else. A caller with a missing or wrong credential has no request, so those are counted in the `refusals` table, one row per day, place, and reason. In Cloudflare's Data Studio, open the object named `gate` and run:
+
+```sql
+SELECT * FROM refusals ORDER BY day DESC;
+```
+
+A row with the reason `other_credential` deserves a look: someone used the agent's credential to spend, or the executor's to ask.
 
 ## Running the tests
 

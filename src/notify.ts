@@ -47,7 +47,11 @@ export function buildNtfyMessage(cfg: NtfyConfig, request: ApprovalRequest) {
 }
 
 export class NtfyNotifier implements Notifier {
-  constructor(private cfg: NtfyConfig, private fetchImpl: typeof fetch = fetch) {}
+  constructor(
+    private cfg: NtfyConfig,
+    private fetchImpl: typeof fetch = (url, init) => fetch(url, init), // Workers refuse fetch called as a method
+    private timeoutMs = 10_000,
+  ) {}
 
   async notify(request: ApprovalRequest): Promise<boolean> {
     const headers: Record<string, string> = { "Content-Type": "application/json" };
@@ -56,6 +60,8 @@ export class NtfyNotifier implements Notifier {
       method: "POST",
       headers,
       body: JSON.stringify(buildNtfyMessage(this.cfg, request)),
+      redirect: "manual", // the message holds working Approve links, so it goes nowhere else
+      signal: AbortSignal.timeout(this.timeoutMs),
     });
     return res.ok;
   }

@@ -1,10 +1,17 @@
 import { spawnSync } from "node:child_process";
 import type { ApprovalStore } from "./approvals.js";
-import { commandOf } from "./command.js";
+import { commandOf, type Command } from "./command.js";
 
 export type GateOutcome =
   | { ran: true; exitCode: number }
   | { ran: false; exitCode: 2; reason: string };
+
+// Runs an approved command and returns its exit code. The command does not get
+// the credential that spends approvals.
+export function runCommand({ command, args }: Command): number {
+  const { SPEND_CREDENTIAL: _, ...env } = process.env;
+  return spawnSync(command, args, { stdio: "inherit", env }).status ?? 1;
+}
 
 // The executor. The command comes from the approved request, never from the
 // caller, so an approval cannot be used to run something else. It spends the approval first and runs the command only if the
@@ -24,6 +31,5 @@ export function runGated(
   if (outcome.result === "refused") {
     return { ran: false, exitCode: 2, reason: outcome.reason };
   }
-  const child = spawnSync(command!.command, command!.args, { stdio: "inherit" });
-  return { ran: true, exitCode: child.status ?? 1 };
+  return { ran: true, exitCode: runCommand(command!) };
 }

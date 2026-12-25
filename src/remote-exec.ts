@@ -1,0 +1,65 @@
+import { z } from "zod";
+import { hashAction } from "./approvals.js";
+import { commandOf } from "./command.js";
+import { httpsOrigin, isValidCredential } from "./config.js";
+import { runCommand, type GateOutcome } from "./gate-exec.js";
+
+// The only two answers that mean something. Anything else is unclear.
+const Consumed = z.object({
+  result: z.literal("consumed"),
+  action: z.object({ type: z.string(), target: z.string(), params: z.record(z.string(), z.unknown()), summary: z.string() }),
+});
+const Refused = z.object({
+  result: z.literal("refused"),
+  reason: z.enum(["not_found", "hash_mismatch", "not_approved", "already_consumed", "expired", "bad_request"]),
+});
+
+// The executor for a gate on another machine. It spends the approval over
+// HTTPS and runs only the action in that same answer. It never tries twice: if
+// an answer is lost, the approval may be used up, and the owner is asked again.
+export async function runRemotely(opts: {
+  gateUrl: string;
+  credential: string | undefined;
+  requestId: string;
+  hash: string;
+  fetchImpl?: typeof fetch;
+  timeoutMs?: number;
+}): Promise<GateOutcome> {
+  const { credential, requestId, hash, fetchImpl = fetch, timeoutMs = 15_000 } = opts;
+  const origin = httpsOrigin("GATE_URL", opts.gateUrl);
+  if (!isValidCredential(credential)) throw new Error("SPEND_CREDENTIAL must be set, with at least 32 characters and no spaces");
+  const no = (reason: string): GateOutcome => ({ ran: false, exitCode: 2, reason });
+
+  let status: number;
+  let text: string;
+  try {
+    const res = await fetchImpl(`${origin}/spend`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${credential}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ request_id: requestId, hash }),
+      redirect: "error", // never carry the credential to another address
+      signal: AbortSignal.timeout(timeoutMs), // covers reading the body too
+    });
+    status = res.status;
+    text = await res.text();
+  } catch {
+    return no("gate_unreachable");
+  }
+
+  if (status === 401) return no("credential_refused");
+  let body: unknown;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    return no("unclear_answer");
+  }
+  if (status === 409 || status === 400) {
+    const refusal = Refused.safeParse(body);
+    return no(refusal.success ? refusal.data.reason : "unclear_answer");
+  }
+  const spent = Consumed.safeParse(body);
+  // The hash is what the owner approved, so the action must match it.
+  if (status !== 200 || !spent.success || hashAction(spent.data.action) !== hash) return no("unclear_answer");
+  const command = commandOf(spent.data.action.params);
+  return command ? { ran: true, exitCode: runCommand(command) } : no("no_command");
+}

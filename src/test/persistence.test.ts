@@ -93,17 +93,31 @@ const V1_SCHEMA = `
       PRAGMA user_version = 1;
 `;
 
-test("a version 1 database upgrades in place and keeps its history", () => {
+// What version 2 added, exactly as it shipped (PR #6). Do not update this copy.
+const V2_CHANGE = `
+      ALTER TABLE requests ADD COLUMN consumed_at INTEGER;
+      CREATE TRIGGER requests_consumed_once
+      BEFORE UPDATE OF consumed_at ON requests
+      WHEN OLD.consumed_at IS NOT NULL
+      BEGIN
+        SELECT RAISE(ABORT, 'approval already used');
+      END;
+      PRAGMA user_version = 2;
+`;
+
+for (const [version, schema] of [[1, V1_SCHEMA], [2, V1_SCHEMA + V2_CHANGE]] as const)
+test(`a version ${version} database upgrades in place and keeps its history`, () => {
   const dir = mkdtempSync(join(tmpdir(), "gate-test-"));
   const path = join(dir, "approvals.db");
   try {
     const old = new DatabaseSync(path);
-    old.exec(V1_SCHEMA);
+    old.exec(schema);
     const hash = hashAction(action);
     const expires = Date.now() + 60 * 60_000;
     old.exec(`
       INSERT INTO users VALUES ('${OWNER}', 'Owner', 1);
-      INSERT INTO requests VALUES ('old-1', '${action.type}', '${action.target}', '{}', '${action.summary}',
+      INSERT INTO requests (id, action_type, target, params_json, summary, hash, idempotency_key,
+        status, created_at, expires_at, decided_at, decided_via, approver_id) VALUES ('old-1', '${action.type}', '${action.target}', '{}', '${action.summary}',
         '${hash}', NULL, 'approved', 1, ${expires}, 2, 'phone', '${OWNER}');
       INSERT INTO events (request_id, actor_id, event, at) VALUES ('old-1', '${OWNER}', 'decided', 2);
     `);
@@ -112,11 +126,12 @@ test("a version 1 database upgrades in place and keeps its history", () => {
     openDatabase(path, OWNER, "Owner").close();
     const db = openDatabase(path, OWNER, "Owner"); // a second open must not migrate again
     const store = new ApprovalStore(sqliteFile(db));
-    assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 2);
+    assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 3);
     assert.equal(store.get("old-1")?.approverId, OWNER);
     assert.equal((db.prepare("SELECT COUNT(*) AS n FROM events").get() as { n: number }).n, 1);
     assert.deepEqual(store.consume("old-1", hash), { result: "consumed" });
     assert.deepEqual(store.consume("old-1", hash), { result: "refused", reason: "already_consumed" });
+    store.countRefusal("spend", "wrong_credential");
     assert.throws(() => db.exec("UPDATE requests SET consumed_at = 1 WHERE id = 'old-1'"), /already used/);
     db.close();
   } finally {
