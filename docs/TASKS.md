@@ -4,7 +4,7 @@ Work from top to bottom, one task per PR. **Owner** marks steps only the owner c
 
 ## Milestone 1: A safe pipeline
 
-- [ ] **1.1 Owner: review and merge PR #6** (single-use approvals; the executor runs only the approved command).
+- [x] **1.1 Owner: review and merge PR #6** (single-use approvals; the executor runs only the approved command).
 - [ ] **1.2 Owner: protect `main`.** Require a pull request and the `test` check before merging. Private repositories may need a paid GitHub plan for this.
 - [x] **1.3 Test the MCP server end to end.** The tools are untested through the real server process.
   - Done when: a test starts the built server, calls `request_approval` and `check_approval` over stdio, and sends a signed decision to its webhook. The server refuses to start without a valid `WEBHOOK_SECRET`.
@@ -17,24 +17,31 @@ Work from top to bottom, one task per PR. **Owner** marks steps only the owner c
   - Cloudflare Workers needs less upkeep, but has no local disk, so storage must move to D1 or Durable Objects.
   - Done when: the ADR compares current prices, the code changes needed, and how secrets are stored, and recommends one. Status is `Proposed`.
   - Needs: 1.1
-- [ ] **2.2 Owner: choose the host**, create the account, and save its key in the environment's settings (never in chat or in the repo).
+- [x] **2.2 Owner: choose the host and create the account.** Cloudflare, on the Free plan (ADR 0005). Do not create a key: a Claude session that holds one could approve its own requests.
+- [ ] **2.2a Store requests and decisions on Cloudflare.** Follow ADR 0005: a database interface, with one adapter for the SQLite file and one for a Durable Object, and a Worker that receives the phone's decisions.
+  - Done when: the same store tests, including the attacks, pass on both adapters, with Cloudflare's local simulator for the Durable Object. A signed decision sent to the Worker is stored, and a forged one is refused and logged. Each change and its audit event are saved together or not at all. The shipped migrations are unchanged, and a test shows that both databases have the same tables and triggers.
+  - Needs: 2.2
 - [ ] **2.3 Let remote agents and executors use the gate over HTTPS.**
   - Done when: a remote caller can request, check, and spend an approval. Requesting and spending use separate credentials, and neither can approve. Two simultaneous attempts to spend one approval give exactly one success. Missing or wrong credentials are refused and logged.
-  - Needs: 2.2
+  - Needs: 2.2a
 - [ ] **2.4 Limit abuse of the public address.**
   - Done when: repeated bad requests are rate limited, oversized requests are refused, and tests cover both.
   - Needs: 2.3
 - [ ] **2.5 Deploy automatically when `main` changes.**
-  - Done when: a merge deploys only after tests pass, a failed health check is reported, and going back to the previous version is documented.
+  - Done when: a merge deploys only after tests pass, a failed health check is reported, and going back to the previous version is documented. A check can run the database attacks against the deployed Worker, using a separate test object.
   - Needs: 2.4
+- [ ] **2.5a Owner: connect Cloudflare to this repository.** Follow the steps in ADR 0005: two-factor sign-in on, preview builds off, and `npm run deploy` as the deploy command. Add the secrets in Cloudflare's dashboard, never in chat, the repo, or a Claude environment.
+  - Needs: 2.5
 - [ ] **2.6 Owner: test on a real phone.** Approve one request, deny one, and let one expire. Check that the notification shows the real command.
+  - Needs: 2.5a, with the database attacks refused by the deployed Worker
 
 ## Milestone 3: The first real gated action
 
-- [ ] **3.1 Merge a PR only after phone approval.** A GitHub Action asks, waits, and merges.
+- [ ] **3.1 Merge a PR only after phone approval.** The Claude session asks and waits. It then gives the request id and hash to a GitHub Action, which spends the approval and merges.
   - Done when: the approval names the repository, PR number, and exact commit. A new commit after approval causes a refusal. Deny, timeout, and an unreachable gate all leave the PR unmerged.
+  - The Action itself checks that the approved action names this repository, PR, and commit. It never trusts the session for that.
   - The workflow and its merge credential must be out of reach of the PR being merged.
-  - Needs: 2.6
+  - Needs: 2.6, 1.2, and the owner's choice of how to stop Claude's own GitHub access from merging (ADR 0005)
 - [ ] **3.2 Owner: try it on a harmless PR**, then decide whether it replaces tapping Merge.
 
 ## Later

@@ -1,6 +1,6 @@
 # 0005: Host the gate on Cloudflare Workers with a SQLite Durable Object
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-25
 
 ## Context
@@ -181,21 +181,21 @@ Going back in time has the same danger: a spent approval can look unspent, and l
 ```
 Claude cloud session --MCP over HTTPS, request credential--> Worker --> Durable Object "gate"
 Phone (ntfy buttons) --signed link------------------------->   |          (requests, audit log)
-GitHub Action        --HTTPS, request + spend credentials-->   |
+GitHub Action        --HTTPS, spend credential------------->   |
 ```
 
 - **MCP server.** The Worker offers `request_approval` and `check_approval` at an HTTPS address. Cloudflare documents [`createMcpHandler`](https://developers.cloudflare.com/agents/model-context-protocol/apis/handler-api/) for this [G, checked 2026-12-25]. It uses version 2 of the MCP SDK; this project uses version 1, so task 2.3 must plan that change.
 - **Claude's connection.** Add the address as a custom connector, with the request credential as a fixed header. Claude hides it after saving [S: [connector guide](https://claude.com/docs/connectors/custom/remote-mcp), checked 2026-12-25]. Connector traffic goes through Anthropic's servers, so the session does not need the address on its allowed list [S: [cloud environments](https://code.claude.com/docs/en/cloud-environments), checked 2026-12-25].
-- **Who asks before a merge.** Task 3.1 says the GitHub Action "asks, waits, and merges", so the Action holds the request credential as well as the spend credential. They stay two separate credentials, and neither can approve. Someone who stole both could ask and spend, but the owner would still have to tap Approve. The Claude session's connector is for other requests; it is not needed for merges.
-- **What waiting costs.** A waiting Action uses paid time in a private repository: $0.006 a minute on a standard Linux runner [G: [Actions billing](https://docs.github.com/en/billing/concepts/product-billing/github-actions), checked 2026-12-25]. GitHub Free includes $12 a month [G: [included usage](https://docs.github.com/en/billing/reference/product-usage-included), checked 2026-12-25], about 2,000 minutes, shared with the test runs. Five requests a day that each wait the full 30 minutes would use 4,500 minutes, or $27. At 10 minutes each it is 1,500 minutes, or $9. With no payment method, GitHub blocks further runs when the allowance is used up. That is safe, but it stops tests too. Task 3.1 should set a short wait. Every host has this cost.
+- **Who asks before a merge.** The Claude session asks and waits, using its connector. It then gives the request id and hash to a GitHub Action, which holds only the spend credential. The Action must check for itself that the approved action names this repository, PR, and commit, and refuse if anything differs. The session is not trusted for that (rule 2).
+- **Why the Action does not wait.** A waiting Action uses paid time in a private repository: $0.006 a minute on a standard Linux runner [G: [Actions billing](https://docs.github.com/en/billing/concepts/product-billing/github-actions), checked 2026-12-25]. GitHub Free includes $12 a month [G: [included usage](https://docs.github.com/en/billing/reference/product-usage-included), checked 2026-12-25], about 2,000 minutes, shared with the test runs. Five requests a day that each wait 30 minutes would use 4,500 minutes, or $27.
 - **Executor.** A Worker cannot run commands, so the executor stays where the action happens. Its spend call must return the approved action **in the same response**, and it runs only that. If the gate is unreachable, slow, or gives an unclear answer, it refuses. If the reply to a successful spend is lost, the approval is used up and the owner is asked again.
 - **Address.** The free `workers.dev` address is enough to start. Cloudflare describes it as meant for personal projects that are not business-critical [G: [workers.dev](https://developers.cloudflare.com/workers/configuration/routing/workers-dev/), checked 2026-12-25].
 
-### What the owner creates for task 2.2
+### What the owner sets up (tasks 2.2 and 2.5a)
 
 **Recommended: a Cloudflare account, and no key to copy anywhere.** Use Cloudflare's own GitHub connection, [Workers Builds](https://developers.cloudflare.com/workers/ci-cd/builds/). It starts a build when `main` changes, and its key stays inside Cloudflare. It does not wait for the GitHub `test` check, so the build must run the tests itself (step 5). The free plan includes 3,000 build minutes a month [G: [build limits](https://developers.cloudflare.com/workers/ci-cd/builds/limits-and-pricing/), checked 2026-12-25].
 
-1. Create a Cloudflare account used only for this gate, on the Free plan, with two-factor sign-in.
+1. Create a Cloudflare account used only for this gate, on the Free plan, with two-factor sign-in. (The owner has created the account.)
 2. Stop there until the Worker code exists. Then connect this one repository in the dashboard, with `main` as the production branch.
 3. **Turn preview builds off.** Otherwise a build runs code from any branch the agent pushes, in the place that holds the deploy key.
 4. Reduce the automatic key. By default it can also edit KV, R2, and routes on every zone [G: [build configuration](https://developers.cloudflare.com/workers/ci-cd/builds/configuration/), checked 2026-12-25]. Under **My Profile > API Tokens**, try keeping only Account Settings (read), Workers Scripts (edit), User Details (read), and Memberships (read). We have not tested that this smaller set is enough. The separate account limits the damage either way.
@@ -203,7 +203,7 @@ GitHub Action        --HTTPS, request + spend credentials-->   |
 
 **If a key is needed instead** (for example, to deploy from GitHub Actions), create an **account-owned API token** with the **Editor** role on **this one Worker**. It needs no separate Durable Object, D1, or route permission. Creating the Worker the first time needs Workers **Admin**, so do that in the dashboard instead of making a stronger key [G: [Workers roles](https://developers.cloudflare.com/workers/authorization/workers/), [Durable Object roles](https://developers.cloudflare.com/workers/authorization/durable-objects/), checked 2026-12-25].
 
-**Never give that key to a Claude session.** Task 2.2 currently says to save the key "in the environment's settings". Even the narrow Editor role can replace the gate's code, change its secrets, and [edit its database](https://developers.cloudflare.com/durable-objects/observability/data-studio/) [G, checked 2026-12-25]. An agent holding it could approve itself. Claude's docs also say anyone using an environment can read its variables [S: [cloud environments](https://code.claude.com/docs/en/cloud-environments), checked 2026-12-25].
+**Never give that key to a Claude session.** Even the narrow Editor role can replace the gate's code, change its secrets, and [edit its database](https://developers.cloudflare.com/durable-objects/observability/data-studio/) [G, checked 2026-12-25]. An agent holding it could approve itself. Claude's docs also say anyone using an environment can read its variables [S: [cloud environments](https://code.claude.com/docs/en/cloud-environments), checked 2026-12-25].
 
 ### Where each runtime secret lives
 
@@ -211,10 +211,10 @@ GitHub Action        --HTTPS, request + spend credentials-->   |
 |---|---|---|
 | `WEBHOOK_SECRET` | Cloudflare Worker secret only | Signing Approve and Deny links. Whoever has it can approve |
 | `NTFY_TOPIC`, `NTFY_TOKEN` | Cloudflare Worker secrets only | Sending to the phone, and reading the topic. Messages contain working Approve links, so whoever can read the topic can approve |
-| Request credential | Worker secret, GitHub Actions, and the Claude connector's header | Asking and checking. Not spending or approving |
+| Request credential | Worker secret, and the Claude connector's header | Asking and checking. Not spending or approving |
 | Spend credential | Worker secret, and GitHub Actions | Spending an approved request. Not asking or approving |
 
-The names of the last two are for task 2.3 to choose. It can also give the Action and the connector different request credentials, so one can be replaced without the other.
+The names of the last two are for task 2.3 to choose.
 
 ### Doing this from a phone
 
@@ -228,7 +228,7 @@ Cloudflare does not force any rule in `CLAUDE.md` to be relaxed. These condition
 
 1. **The agent must not be able to merge without the gate.** This is the largest gap, and no host fixes it. On the check date this repository was private, and the build session's GitHub access reported admin rights. Branch protection on private repositories needs GitHub Pro or higher [S: [protected branches](https://docs.github.com/repositories/configuring-branches-and-merges-in-your-repository/defining-the-mergeability-of-pull-requests/about-protected-branches), checked 2026-12-25]. Until the agent's own access cannot merge, the gate is only advice (rule 2). Requiring a pull request and passing tests, as in task 1.2, is not enough by itself: the agent could still press merge.
 2. **A merge changes the gate itself.** `main` deploys automatically once the tests pass, so an unreviewed merge could replace the gate's code. Passing tests do not prove the change is safe, because the same merge can change the tests. This makes condition 1 more important.
-3. **GitHub secrets need care.** This covers the request and spend credentials and the merge credential. Limiting a secret to `main` uses environment secrets, which also need GitHub Pro or higher for a private repository [S: [environments](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments), checked 2026-12-25]. An ordinary repository secret could be read by a workflow the agent adds on its own branch.
+3. **GitHub secrets need care.** This covers the spend credential and the merge credential. Limiting a secret to `main` uses environment secrets, which also need GitHub Pro or higher for a private repository [S: [environments](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments), checked 2026-12-25]. An ordinary repository secret could be read by a workflow the agent adds on its own branch.
 4. **Append-only stops the application, not the account owner.** Anyone with Editor access to the Worker can edit the data, as anyone with the disk can today. Protect the account.
 5. **Hitting a free limit must mean no.** A flood of requests could use up the daily allowance and stop the gate until 00:00 UTC. That blocks approvals but must never allow an action. Task 2.4 reduces the risk.
 
@@ -241,16 +241,14 @@ Cloudflare does not force any rule in `CLAUDE.md` to be relaxed. These condition
 - **Rolling back has a limit.** Cloudflare refuses to roll back past a change to the Durable Object class itself, and a rollback does not undo data changes [G: [rollbacks](https://developers.cloudflare.com/workers/versions-and-deployments/rollbacks/), checked 2026-12-25]. Task 2.5 should document this.
 - **The free plan allows 10 ms of processing per request** [G: [Workers limits](https://developers.cloudflare.com/workers/platform/limits/), checked 2026-12-25]. Waiting does not count. The gate does little work, but the MCP library has not been measured against this.
 
-## For the owner to decide
+## What the owner decided (2026-12-25)
 
-This ADR changes no other task. If it is accepted, consider:
+1. **Accepted this ADR** by merging it.
+2. **The Claude session asks before a merge**, and the GitHub Action only checks, spends, and merges. The alternative was for the Action to ask and wait, which uses paid minutes and puts the request credential in GitHub. Task 3.1 is reworded.
+3. **No deploy key goes into a Claude environment.** Task 2.2 is reworded.
+4. **The storage move is its own task**, 2.2a, before 2.3. Cloudflare gets a separate first migration, and the shipped ones stay untouched.
 
-1. **Accept or reject this ADR.** Nothing should be built on it while it is `Proposed`.
-2. **How to stop the agent merging directly:** GitHub Pro, making the repository public, or giving the agent less GitHub access. This belongs with task 1.2 and must be settled before task 3.1 means anything.
-3. **Reword task 2.2** so no deploy key goes into a Claude environment.
-4. **Add the storage move to the plan.** Task 2.3 assumes a hosted gate, but no task covers the database interface, the Durable Object adapter, or the Worker entry point. That work should come first, as its own PR.
-5. **Confirm the migration approach:** a separate first migration for Cloudflare, with the shipped ones untouched.
-6. **Who asks before a merge.** This ADR follows task 3.1: the Action asks and waits. The alternative is that the Claude session asks and passes the request id and hash to the Action, which only spends. That uses few Action minutes and keeps the request credential out of GitHub, but it means rewording task 3.1. The Action would still have to check that the approved action names this repository, PR, and commit.
+**Still open: how to stop the agent merging directly.** The options are GitHub Pro, making the repository public, or giving the agent less GitHub access. This must be settled before task 3.1.
 
 ## Alternatives considered
 
