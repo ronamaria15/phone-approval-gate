@@ -5,7 +5,7 @@
 
 ## Context
 
-The gate runs on one machine. The agent, the approval server, and the executor all open the same SQLite file. The phone cannot reach it without a tunnel, and a Claude cloud session is a different machine that disappears when it ends.
+The gate runs on one machine. The approval server and the executor open the same SQLite file. The agent never opens it: it talks to the server over a local MCP connection (stdio). The phone cannot reach it without a tunnel, and a Claude cloud session is a different machine that disappears when it ends.
 
 What the owner asked for:
 
@@ -21,7 +21,7 @@ The rules in `CLAUDE.md` apply wherever the gate runs. This ADR chooses a host. 
 
 All prices and limits were checked on **2026-12-25**. The vendor sites could not be opened from the build session, so each source is marked:
 
-- **[G]**: the vendor's own documentation source, read on GitHub (`cloudflare/cloudflare-docs`, `binwiederhier/ntfy`). The link is to the published page.
+- **[G]**: the vendor's own documentation source, read on GitHub (`cloudflare/cloudflare-docs`, `github/docs`, `binwiederhier/ntfy`). The link is to the published page.
 - **[S]**: text from the vendor's own page, seen through a web search. Weaker than reading the page. Confirm it before paying for anything.
 - **[T]**: tested in Cloudflare's local Workers runtime (`miniflare` 4.20260730.0). This is strong evidence, but it is not the live service.
 
@@ -93,7 +93,7 @@ The gate relies on the database for four things: atomic changes, triggers that r
 | Triggers with `RAISE(ABORT)` | Work | Work [T] | Work [T] |
 | Foreign keys | On, because we turn them on | On by default [T] | On by default [S: [D1 foreign keys](https://developers.cloudflare.com/d1/build-with-d1/foreign-keys/), checked 2026-12-25] [T] |
 | `RETURNING` | Works | Works [T] | Works [T] |
-| Undo to an earlier time | Disk snapshots | Any point in the last 30 days [G: storage API] | 7 days on the free plan [G: [Time Travel](https://developers.cloudflare.com/d1/reference/time-travel/), checked 2026-12-25] |
+| Undo to an earlier time | Disk snapshots | Any point in the last 30 days [G: storage API]. Never put an old copy back into use: see "Recovering from bad data" | 7 days on the free plan [G: [Time Travel](https://developers.cloudflare.com/d1/reference/time-travel/), checked 2026-12-25] |
 
 **Why Durable Object over D1.** `ApprovalStore` reads a row, decides, writes, and then writes the audit event. In a Durable Object that can be one synchronous transaction, so nothing else runs in between. With D1, each step is a network call, and another request can arrive between steps. D1 can still be safe with a single guarded `UPDATE`, which [its docs recommend](https://developers.cloudflare.com/d1/best-practices/query-d1/) [G, checked 2026-12-25], but every method would need to be rewritten and reviewed for that gap.
 
@@ -146,14 +146,33 @@ The interface is synchronous on purpose. It fits a move to Render **with a paid 
 
 If two hosts are live with copies of the same approval, each could allow it to be spent once. That is two uses of one approval. So never run both, and never copy live approvals:
 
-1. Remove the spend credential from the old gate, so it refuses every spend.
-2. Export its database and keep it as the archive of the audit log.
+1. **Stop the old gate completely**, as described below. It must refuse requests, checks, and decisions too, not only spends.
+2. Export its database, confirm the export is complete, and keep it as the archive of the audit log.
 3. Start the new gate empty, with a new `WEBHOOK_SECRET` and new credentials. Old phone links and approvals cannot work there.
-4. Point the agent and executor at the new address, then turn the old gate off.
+4. Point the agent and executor at the new address. Never turn the old gate back on.
 
-Any request still waiting has to be asked again. That is the default-deny rule working.
+Why stop everything first: requests, checks, decisions, and refusals all write audit events. Any that arrive after the export would be missing from the archive, which breaks rule 4. Any request still waiting has to be asked again. That is the default-deny rule working.
 
-**Restoring a backup has the same danger.** Going back in time can make a spent approval look unspent, and it removes later audit events. After any restore, export the current data first, then start from an empty gate as in step 3.
+**Stopping the gate on Cloudflare:**
+
+1. Pause automatic deploys. A later deploy can turn the `workers.dev` address back on [G: [workers.dev](https://developers.cloudflare.com/workers/configuration/routing/workers-dev/), checked 2026-12-25].
+2. Remove `WEBHOOK_SECRET` and both credentials. The Worker must refuse everything when one is missing, as the local server already refuses to start without `WEBHOOK_SECRET`. Task 2.3 should test this.
+3. Turn off the `workers.dev` address, and any custom domain. Check that the address no longer answers, and give calls already in progress a minute to finish.
+
+On Render or Fly.io, stop the service but keep its disk.
+
+**Checking the export.** Cloudflare's `cf durable-objects export` command reads a stored copy that can be slightly behind, so the newest events may be missing even when it reports `incomplete: false` [G: [database export](https://developers.cloudflare.com/durable-objects/observability/export-database/), checked 2026-12-25]. After stopping the gate, look up the number of audit events and the last one in Data Studio, which asks the object itself. Export again until the file matches and `incomplete` is false. We have not tried this.
+
+### Recovering from bad data
+
+Going back in time has the same danger: a spent approval can look unspent, and later audit events disappear. Cloudflare's restore replaces the live data in place. So the order matters:
+
+1. **Stop the gate**, as above. Nothing can be spent from here on.
+2. **Export the current data**, even if it is damaged, and check the export. It holds the newest audit events.
+3. **Only if records are missing**, export an earlier copy to a separate file, for reading. `cf durable-objects export --timestamp` does this for the last 30 days without changing the live object [G: database export]. With a SQLite file, open a snapshot as a separate copy.
+4. **Start an empty gate** with a new `WEBHOOK_SECRET` and new credentials. On Cloudflare this means a new object name, such as `gate-2`, so the old object stays as it was.
+
+**Never turn spending back on for restored data**, and do not use the in-place restore on the gate.
 
 ## Building it on Cloudflare
 
@@ -162,22 +181,25 @@ Any request still waiting has to be asked again. That is the default-deny rule w
 ```
 Claude cloud session --MCP over HTTPS, request credential--> Worker --> Durable Object "gate"
 Phone (ntfy buttons) --signed link------------------------->   |          (requests, audit log)
-GitHub Action        --HTTPS, spend credential------------->   |
+GitHub Action        --HTTPS, request + spend credentials-->   |
 ```
 
 - **MCP server.** The Worker offers `request_approval` and `check_approval` at an HTTPS address. Cloudflare documents [`createMcpHandler`](https://developers.cloudflare.com/agents/model-context-protocol/apis/handler-api/) for this [G, checked 2026-12-25]. It uses version 2 of the MCP SDK; this project uses version 1, so task 2.3 must plan that change.
 - **Claude's connection.** Add the address as a custom connector, with the request credential as a fixed header. Claude hides it after saving [S: [connector guide](https://claude.com/docs/connectors/custom/remote-mcp), checked 2026-12-25]. Connector traffic goes through Anthropic's servers, so the session does not need the address on its allowed list [S: [cloud environments](https://code.claude.com/docs/en/cloud-environments), checked 2026-12-25].
+- **Who asks before a merge.** Task 3.1 says the GitHub Action "asks, waits, and merges", so the Action holds the request credential as well as the spend credential. They stay two separate credentials, and neither can approve. Someone who stole both could ask and spend, but the owner would still have to tap Approve. The Claude session's connector is for other requests; it is not needed for merges.
+- **What waiting costs.** A waiting Action uses paid time in a private repository: $0.006 a minute on a standard Linux runner [G: [Actions billing](https://docs.github.com/en/billing/concepts/product-billing/github-actions), checked 2026-12-25]. GitHub Free includes $12 a month [G: [included usage](https://docs.github.com/en/billing/reference/product-usage-included), checked 2026-12-25], about 2,000 minutes, shared with the test runs. Five requests a day that each wait the full 30 minutes would use 4,500 minutes, or $27. At 10 minutes each it is 1,500 minutes, or $9. With no payment method, GitHub blocks further runs when the allowance is used up. That is safe, but it stops tests too. Task 3.1 should set a short wait. Every host has this cost.
 - **Executor.** A Worker cannot run commands, so the executor stays where the action happens. Its spend call must return the approved action **in the same response**, and it runs only that. If the gate is unreachable, slow, or gives an unclear answer, it refuses. If the reply to a successful spend is lost, the approval is used up and the owner is asked again.
 - **Address.** The free `workers.dev` address is enough to start. Cloudflare describes it as meant for personal projects that are not business-critical [G: [workers.dev](https://developers.cloudflare.com/workers/configuration/routing/workers-dev/), checked 2026-12-25].
 
 ### What the owner creates for task 2.2
 
-**Recommended: a Cloudflare account, and no key to copy anywhere.** Use Cloudflare's own GitHub connection, [Workers Builds](https://developers.cloudflare.com/workers/ci-cd/builds/). It deploys when `main` changes, and its key stays inside Cloudflare. The free plan includes 3,000 build minutes a month [G: [build limits](https://developers.cloudflare.com/workers/ci-cd/builds/limits-and-pricing/), checked 2026-12-25].
+**Recommended: a Cloudflare account, and no key to copy anywhere.** Use Cloudflare's own GitHub connection, [Workers Builds](https://developers.cloudflare.com/workers/ci-cd/builds/). It starts a build when `main` changes, and its key stays inside Cloudflare. It does not wait for the GitHub `test` check, so the build must run the tests itself (step 5). The free plan includes 3,000 build minutes a month [G: [build limits](https://developers.cloudflare.com/workers/ci-cd/builds/limits-and-pricing/), checked 2026-12-25].
 
 1. Create a Cloudflare account used only for this gate, on the Free plan, with two-factor sign-in.
 2. Stop there until the Worker code exists. Then connect this one repository in the dashboard, with `main` as the production branch.
 3. **Turn preview builds off.** Otherwise a build runs code from any branch the agent pushes, in the place that holds the deploy key.
 4. Reduce the automatic key. By default it can also edit KV, R2, and routes on every zone [G: [build configuration](https://developers.cloudflare.com/workers/ci-cd/builds/configuration/), checked 2026-12-25]. Under **My Profile > API Tokens**, try keeping only Account Settings (read), Workers Scripts (edit), User Details (read), and Memberships (read). We have not tested that this smaller set is enough. The separate account limits the damage either way.
+5. **Make the deploy depend on the tests**, which task 2.5 requires. The default deploy command, `npx wrangler deploy`, runs no tests [G: build configuration]. Set it to `npm run deploy`, with a `deploy` script in `package.json` of `npm test && wrangler deploy`. The `&&` means a failed test stops the deploy. The Cloudflare docs we read do not say that a failed *build* command stops the deploy, so do not rely on that. Task 2.5 adds the script and proves it with a deliberately failing test.
 
 **If a key is needed instead** (for example, to deploy from GitHub Actions), create an **account-owned API token** with the **Editor** role on **this one Worker**. It needs no separate Durable Object, D1, or route permission. Creating the Worker the first time needs Workers **Admin**, so do that in the dashboard instead of making a stronger key [G: [Workers roles](https://developers.cloudflare.com/workers/authorization/workers/), [Durable Object roles](https://developers.cloudflare.com/workers/authorization/durable-objects/), checked 2026-12-25].
 
@@ -189,22 +211,24 @@ GitHub Action        --HTTPS, spend credential------------->   |
 |---|---|---|
 | `WEBHOOK_SECRET` | Cloudflare Worker secret only | Signing Approve and Deny links. Whoever has it can approve |
 | `NTFY_TOPIC`, `NTFY_TOKEN` | Cloudflare Worker secrets only | Sending to the phone, and reading the topic. Messages contain working Approve links, so whoever can read the topic can approve |
-| Request credential | Worker secret, and the Claude connector's header | Asking and checking. Not spending or approving |
+| Request credential | Worker secret, GitHub Actions, and the Claude connector's header | Asking and checking. Not spending or approving |
 | Spend credential | Worker secret, and GitHub Actions | Spending an approved request. Not asking or approving |
 
-The names of the last two are for task 2.3 to choose.
+The names of the last two are for task 2.3 to choose. It can also give the Action and the connector different request credentials, so one can be replaced without the other.
 
 ### Doing this from a phone
 
 Account creation, connecting GitHub, and adding secrets are all documented as dashboard steps, with no command line. **Nobody has tried them on a phone screen yet.** Fly.io's documented setup starts with its command-line tool, which makes it harder from a phone. Render also has a web dashboard.
+
+One rare job does need a computer: exporting the database when switching hosts or recovering, because it uses a command or an API call. Stopping the gate is done in the dashboard, so an emergency stop does not have to wait for that computer. The export needs Editor access, so do not hand it to a Claude session.
 
 ## What must be true for this to be safe
 
 Cloudflare does not force any rule in `CLAUDE.md` to be relaxed. These conditions still have to hold:
 
 1. **The agent must not be able to merge without the gate.** This is the largest gap, and no host fixes it. On the check date this repository was private, and the build session's GitHub access reported admin rights. Branch protection on private repositories needs GitHub Pro or higher [S: [protected branches](https://docs.github.com/repositories/configuring-branches-and-merges-in-your-repository/defining-the-mergeability-of-pull-requests/about-protected-branches), checked 2026-12-25]. Until the agent's own access cannot merge, the gate is only advice (rule 2). Requiring a pull request and passing tests, as in task 1.2, is not enough by itself: the agent could still press merge.
-2. **A merge changes the gate itself.** `main` deploys automatically, so an unreviewed merge could replace the gate's code. This makes condition 1 more important.
-3. **GitHub secrets need care.** Limiting a secret to `main` uses environment secrets, which also need GitHub Pro or higher for a private repository [S: [environments](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments), checked 2026-12-25]. An ordinary repository secret could be read by a workflow the agent adds on its own branch.
+2. **A merge changes the gate itself.** `main` deploys automatically once the tests pass, so an unreviewed merge could replace the gate's code. Passing tests do not prove the change is safe, because the same merge can change the tests. This makes condition 1 more important.
+3. **GitHub secrets need care.** This covers the request and spend credentials and the merge credential. Limiting a secret to `main` uses environment secrets, which also need GitHub Pro or higher for a private repository [S: [environments](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments), checked 2026-12-25]. An ordinary repository secret could be read by a workflow the agent adds on its own branch.
 4. **Append-only stops the application, not the account owner.** Anyone with Editor access to the Worker can edit the data, as anyone with the disk can today. Protect the account.
 5. **Hitting a free limit must mean no.** A flood of requests could use up the daily allowance and stop the gate until 00:00 UTC. That blocks approvals but must never allow an action. Task 2.4 reduces the risk.
 
@@ -226,6 +250,7 @@ This ADR changes no other task. If it is accepted, consider:
 3. **Reword task 2.2** so no deploy key goes into a Claude environment.
 4. **Add the storage move to the plan.** Task 2.3 assumes a hosted gate, but no task covers the database interface, the Durable Object adapter, or the Worker entry point. That work should come first, as its own PR.
 5. **Confirm the migration approach:** a separate first migration for Cloudflare, with the shipped ones untouched.
+6. **Who asks before a merge.** This ADR follows task 3.1: the Action asks and waits. The alternative is that the Claude session asks and passes the request id and hash to the Action, which only spends. That uses few Action minutes and keeps the request credential out of GitHub, but it means rewording task 3.1. The Action would still have to check that the approved action names this repository, PR, and commit.
 
 ## Alternatives considered
 
