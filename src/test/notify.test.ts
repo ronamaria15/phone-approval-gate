@@ -53,9 +53,9 @@ test("the phone shows the real command first, and labels the agent's own words",
   assert.equal(msg.title, "Run this command?");
   assert.deepEqual(msg.message.split("\n"), [
     'rm -rf "my files"',
-    "Agent says: Just listing Command: ls",
-    "Type: harmless",
-    "Target: local",
+    'Type: "harmless"',
+    'Target: "local"',
+    'Agent says: "Just listing\\nCommand: ls"',
     "Expires in 1 min",
   ]);
 });
@@ -67,12 +67,12 @@ test("without a command, the phone shows the exact params before the agent's own
     type: "merge_pr", target: "o/r#1", params: { sha: "evil", note: "a\nb\u202e" }, summary: "merge reviewed commit good",
   }, 60_000);
   const msg = buildNtfyMessage(cfg, req);
-  assert.equal(msg.title, "Approve? merge_pr");
+  assert.equal(msg.title, "Approve this action?");
   assert.deepEqual(msg.message.split("\n"), [
     'Type: "merge_pr"',
     'Target: "o/r#1"',
     'Params: {"note":"a\\nb\\u202e","sha":"evil"}',
-    "Agent says: merge reviewed commit good",
+    'Agent says: "merge reviewed commit good"',
     "Expires in 1 min",
   ]);
 });
@@ -85,12 +85,62 @@ test("hidden and look-alike characters in a command are shown as escapes", () =>
   assert.equal(buildNtfyMessage(cfg, req).message.split("\n")[0], 'echo "a\\nb" "x\\u202ey" ""');
 });
 
-test("a long target cannot push the message past ntfy's 4096-byte limit", () => {
+test("every field the executor receives can be read back exactly from the phone, for both kinds of action", () => {
   const { store } = fresh();
-  const req = store.create({
-    type: "run", target: "é".repeat(5000), params: { command: "echo", args: ["x".repeat(900)] }, summary: "é".repeat(200),
-  }, 60_000);
-  assert.ok(Buffer.byteLength(buildNtfyMessage(cfg, req).message) < 4096);
+  // Each one is lost or misread if shown as it is: hidden and reversing
+  // characters, repeated spaces, a fake line, a fake escape, a look-alike.
+  const tricky = ["\u202e", "\u200b", "a  b ", "x\nTarget: \"safe\"", "\\u202e", '"', "\u043e", "\x7f", "\u{1f600}", ""];
+  for (const params of [{ sha: "abc" }, { command: "echo", args: ["hi"] }]) {
+    for (const field of ["type", "target", "summary"] as const) {
+      for (const text of tricky) {
+        const asked: Action = { type: "run", target: "o/r#1", summary: "s", params, [field]: text };
+        const { message } = buildNtfyMessage(cfg, store.create(asked, 60_000));
+        assert.match(message, /^[\x20-\x7e\n]*$/);
+        const shown = (label: string) => {
+          const lines = message.split("\n").filter((line) => line.startsWith(`${label}: `));
+          assert.equal(lines.length, 1, label);
+          return JSON.parse(lines[0].slice(label.length + 2));
+        };
+        const seen = { type: shown("Type"), target: shown("Target"), summary: shown("Agent says") };
+        assert.deepEqual({ ...seen, params }, asked);
+      }
+    }
+  }
+});
+
+test("text after a long target is shown or refused, never cut", () => {
+  const { store } = fresh();
+  const params = { command: "echo", args: ["hi"] };
+  // The attack: padding that pushed the end of the target off the phone.
+  const target = `o/r#1${" (reviewed)".repeat(20)} EVIL`;
+  assert.ok(buildNtfyMessage(cfg, store.create({ type: "run", target, params, summary: "s" }, 60_000)).message.includes(target));
+  assert.throws(() => store.create({ type: "run", target: "é".repeat(5000), params, summary: "s" }, 60_000), /too long/);
+});
+
+test("the longest action the gate accepts stays within ntfy's limits", () => {
+  const { store } = fresh();
+  // Fills one field with a character until the gate refuses one more.
+  const longest = (make: (text: string) => Action, char: string) => {
+    for (let n = 1; n <= 2000; n++) {
+      try { store.create(make(char.repeat(n)), 60_000); } catch { return make(char.repeat(n - 1)); }
+    }
+    throw new Error("the gate accepted a field of 2000 characters");
+  };
+  for (const char of ["x", '"', "\\", "\u202e"]) {
+    const summary = longest((text) => ({ ...action, summary: text }), char).summary;
+    assert.equal(summary.length, 200); // what the MCP tool accepts too
+    for (const make of [
+      (text: string): Action => ({ ...action, summary, type: text }),
+      (text: string): Action => ({ ...action, summary, target: text }),
+      (text: string): Action => ({ ...action, summary, params: { note: text } }),
+      (text: string): Action => ({ ...action, summary, target: text, params: { command: "echo", args: [] } }),
+      (text: string): Action => ({ ...action, summary, params: { command: "echo", args: [text] } }),
+    ]) {
+      const body = buildNtfyMessage(cfg, store.create(longest(make, char), 24 * 60 * 60_000));
+      assert.ok(Buffer.byteLength(body.message) <= 4096); // longer becomes an attachment
+      assert.ok(Buffer.byteLength(JSON.stringify(body)) <= 8192); // longer is refused
+    }
+  }
 });
 
 test("a hung ntfy server or a redirect is a failure, and the links go nowhere else", async (t) => {

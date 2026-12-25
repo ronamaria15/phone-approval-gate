@@ -21,9 +21,13 @@ ADR 0005 puts the gate on Cloudflare. The agent and the executor are then on oth
 
 The gate now hands an approved action to an executor on another machine. So everything in that action must have been on the phone, or the approval would cover something the owner never saw. For example, a summary could name one commit while `params` named another.
 
-- **Without a command, the phone shows the exact type, target, and params**, above the agent's own summary. Unusual characters are shown as escapes.
-- **With a command, `params` may hold only `command` and `args`.** The phone shows the command, and also the type and target, cut to 200 characters each.
-- **The gate refuses to create a request it cannot show in full**: more than 1000 characters for the command, or for type, target, and params together.
+- **The phone shows every field the executor receives, exactly:** type, target, params, and summary. Nothing is cut, and unusual characters are shown as escapes.
+- **With a command, `params` may hold only `command` and `args`.** The phone shows the command in their place.
+- **The agent's summary comes last, after "Agent says:".** It is exact too, but it is only the agent's claim. An executor should act on the other fields.
+- **The gate refuses to create a request it cannot show in full.** The limit is 1000 characters, counted as shown, for the type, target, and command or params together, and 200 characters as written for the summary. The longest message then stays under ntfy's limit of 4096 bytes ([ntfy limits](https://docs.ntfy.sh/publish/#limitations), read on GitHub 2026-12-25). ntfy turns a longer message into an attachment.
+- **The gate also refuses an action the database would change**, such as text with half of a two-part character. The phone and the executor both get the stored copy, so it must be what the agent asked for.
+
+The price is that an accented letter or an emoji also appears as an escape, even in a harmless summary. A phone may also fold a long message, so open it in full before pressing Approve.
 
 ### Spending from another machine
 

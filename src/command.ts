@@ -8,8 +8,11 @@ export interface Command {
   args: string[];
 }
 
-// Keeps the whole action visible in one ntfy message (limit 4096 bytes).
+// Together these keep the whole action in one ntfy message (limit 4096 bytes).
+// The first counts characters as shown. The second counts them as written, and
+// each can take six when shown.
 const MAX_SHOWN_LENGTH = 1000;
+export const MAX_SUMMARY_LENGTH = 200;
 
 const isText = (value: unknown): value is string => typeof value === "string" && !value.includes("\0");
 
@@ -37,14 +40,17 @@ export function describeCommand({ command, args }: Command): string {
   return [command, ...args].map(show).join(" ");
 }
 
-// What the owner must see in full to know what they approve: the command, or
-// everything an executor could act on when there is none.
+// Everything an executor receives, except the summary: each field in full, one
+// per line. The phone shows this text and requireShowable measures it, so the
+// two cannot differ.
 export function describeAction({ type, target, params }: Action): string {
   const command = commandOf(params);
-  return command
-    ? describeCommand(command)
-    : `Type: ${visible(type)}\nTarget: ${visible(target)}\nParams: ${visible(params)}`;
+  const lines = [`Type: ${visible(type)}`, `Target: ${visible(target)}`];
+  return (command ? [describeCommand(command), ...lines] : [...lines, `Params: ${visible(params)}`]).join("\n");
 }
+
+// The agent's own words, labelled so they cannot pass for a fact.
+export const describeSummary = ({ summary }: Action) => `Agent says: ${visible(summary)}`;
 
 // Throws unless the phone can show the whole action. An approval covers only
 // what the owner saw (ADR 0006).
@@ -55,7 +61,8 @@ export function requireShowable(action: Action): void {
   }
   if (describeAction(action).length > MAX_SHOWN_LENGTH) {
     throw new Error(command
-      ? "command is too long to show in full on the phone; put it in a script"
+      ? "command, type, and target are too long to show in full on the phone; a long command can go in a script"
       : "type, target, and params are too long to show in full on the phone");
   }
+  if (action.summary.length > MAX_SUMMARY_LENGTH) throw new Error("summary is too long to show in full on the phone");
 }

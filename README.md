@@ -64,7 +64,7 @@ Ordered from what we'll build first to what we're aiming for.
 node dist/execute.js --request <request_id> --hash <hash>
 ```
 
-The command is part of the approval, as `params: {"command": "npm", "args": ["publish"]}`. The executor runs exactly that, without a shell, and does not accept a command from its caller. Your phone shows the same command above the agent's own summary. If an action has no command, it shows the exact type, target, and params instead. A request that cannot be shown in full is refused.
+The command is part of the approval, as `params: {"command": "npm", "args": ["publish"]}`. The executor runs exactly that, without a shell, and does not accept a command from its caller. Your phone shows the same command, then the exact type and target, then the agent's own summary. If an action has no command, it shows the exact type, target, and params, then the summary. Unusual characters are shown as escapes, such as `\u202e`, so nothing can hide. A request that cannot be shown in full is refused.
 
 It runs only if the approval is approved, unexpired, unused, and matches the hash. Otherwise it's refused with exit code 2, and nothing runs.
 

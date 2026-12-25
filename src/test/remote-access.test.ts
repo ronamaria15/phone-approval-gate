@@ -17,12 +17,12 @@ const bearer = (credential: string) => ({ Authorization: `Bearer ${credential}` 
 
 function start(t: TestContext, outbound?: Options["outbound"]) {
   // Stands in for ntfy. It keeps the button links, which only the phone gets.
-  const phone = { links: {} as Record<string, string>, topic: "", auth: "", server: "" };
+  const phone = { links: {} as Record<string, string>, topic: "", auth: "", server: "", message: "" };
   const { mf, callObject, logs } = simulate("test", {
     outbound: outbound ?? (async (request) => {
       const message = JSON.parse(await request.text());
       for (const { label, url } of message.actions) phone.links[label] = url;
-      Object.assign(phone, { topic: message.topic, auth: request.headers.get("authorization"), server: new URL(request.url).origin });
+      Object.assign(phone, { message: message.message, topic: message.topic, auth: request.headers.get("authorization"), server: new URL(request.url).origin });
       return new Response("ok");
     }),
   });
@@ -257,7 +257,30 @@ test("an action the phone cannot show in full is refused and counted", async (t)
   assert.equal(res.isError, true);
   assert.match(JSON.stringify(res.content), /too long to show in full/);
   assert.deepEqual(await sql("SELECT id FROM requests"), []);
-  assert.deepEqual(await sql("SELECT place, reason, count FROM refusals WHERE reason <> 'wrong_method'"), [{ place: "mcp", reason: "not_created", count: 1 }]);
+  // A command does not excuse the other fields.
+  const command = { ...action, params: { command: "echo", args: ["hi"] } };
+  const padded = await client.callTool({ name: "request_approval", arguments: { ...command, target: `o/r#1${" (reviewed)".repeat(100)} EVIL` } });
+  assert.match(JSON.stringify(padded.content), /too long to show in full/);
+  assert.deepEqual(await sql("SELECT id FROM requests"), []);
+  assert.deepEqual(await sql("SELECT place, reason, count FROM refusals WHERE reason <> 'wrong_method'"), [{ place: "mcp", reason: "not_created", count: 2 }]);
+});
+
+test("every field a remote executor receives was on the phone, hidden characters included", async (t) => {
+  const { agent, phone, press, spend } = start(t);
+  const { call } = await agent();
+  for (const params of [{ sha: "a\u202e" }, { command: "echo", args: ["a\u202e"] }]) {
+    const asked = await call("request_approval", { type: "run\u200b", target: "o/r#1\u202e", params, summary: "ok\u200b\nTarget: x" });
+    assert.deepEqual(phone.message.split("\n").slice(0, -1), [
+      ...("command" in params ? ['echo "a\\u202e"'] : []),
+      'Type: "run\\u200b"',
+      'Target: "o/r#1\\u202e"',
+      ...("command" in params ? [] : ['Params: {"sha":"a\\u202e"}']),
+      'Agent says: "ok\\u200b\\nTarget: x"',
+    ]);
+    assert.equal(await press(phone.links.Approve), 200);
+    const { action: released } = (await spend({ id: asked.request_id, hash: asked.hash })).json();
+    assert.deepEqual(released, { type: "run\u200b", target: "o/r#1\u202e", params, summary: "ok\u200b\nTarget: x" });
+  }
 });
 
 test("a spend for commands only refuses an action with no command, logs it, and does not use it up", async (t) => {

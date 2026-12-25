@@ -1,6 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { ApprovalStore } from "./approvals.js";
+import { MAX_SUMMARY_LENGTH } from "./command.js";
 import type { Notifier } from "./notify.js";
 
 const DEFAULT_TTL_MINUTES = 30;
@@ -19,7 +20,7 @@ export function createMcpServer(store: ApprovalStore, notifier: Notifier | null,
         type: z.string().describe("Action type, e.g. merge_pr"),
         target: z.string().describe("What the action applies to, e.g. owner/repo#14"),
         params: z.record(z.string(), z.unknown()).describe('Exact parameters the executor will use. To run a command: {"command": "npm", "args": ["publish"]}. The executor runs exactly this, without a shell; actions without a command cannot be run by it.'),
-        summary: z.string().max(200).describe("One line the owner reads on their phone"),
+        summary: z.string().max(MAX_SUMMARY_LENGTH).describe("One line the owner reads on their phone"),
         ttl_minutes: z.number().int().min(1).max(24 * 60).optional().describe("How long the approval stays valid"),
         idempotency_key: z.string().min(8).max(128).optional().describe("Stable key for one logical attempt, e.g. a UUID kept across retries"),
       },

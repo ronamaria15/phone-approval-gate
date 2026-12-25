@@ -138,7 +138,11 @@ export class ApprovalStore {
       id, action.type, action.target, canonical(action.params), action.summary, hash,
       idempotencyKey, createdAt, createdAt + ttlMs);
     this.logEvent(id, null, "requested", { type: action.type, target: action.target, idempotency_key: idempotencyKey });
-    return this.get(id)!;
+    // The phone and the executor both get the stored action. It must be the one
+    // that was asked for, and throwing here undoes the insert.
+    const stored = this.get(id)!;
+    if (hashAction(stored.action) !== hash) throw new Error("this action cannot be stored exactly");
+    return stored;
   }
 
   // ADR 0002: the same key and action returns the existing request, so a

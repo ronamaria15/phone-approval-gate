@@ -131,6 +131,32 @@ test("an action whose details cannot be shown in full on the phone is rejected",
   }
 });
 
+test("a command does not excuse a type, target, or summary that cannot be shown in full", (fresh) => {
+  const { store, db } = fresh();
+  const params = { command: "echo", args: ["hi"] };
+  for (const field of ["type", "target", "summary"]) {
+    for (const text of ["x".repeat(2000), "\u202e".repeat(300)]) { // the second is long only once escaped
+      assert.throws(() => store.create({ ...action, params, [field]: text }, 60_000), /too long/, field);
+      assert.throws(() => store.createWithKey({ ...action, [field]: text }, 60_000, "attempt-0006-uuid"), /too long/, field);
+    }
+  }
+  // Each fits alone, but not together.
+  assert.throws(() => store.create({ ...action, target: "x".repeat(600), params: { command: "echo", args: ["x".repeat(600)] } }, 60_000), /too long/);
+  assert.deepEqual(db.all("SELECT id FROM requests"), []);
+});
+
+test("an action the database would change is rejected", (fresh) => {
+  const { store, db } = fresh();
+  // Half of a two-part character cannot be stored, and a number becomes text.
+  // The phone and the executor would then get something nobody asked for.
+  for (const field of ["type", "target", "summary"]) {
+    for (const value of ["a\ud800b", 5]) {
+      assert.throws(() => store.create({ ...action, [field]: value }, 60_000), /cannot be stored exactly/, `${field} ${typeof value}`);
+    }
+  }
+  assert.deepEqual(db.all("SELECT id FROM requests"), []);
+});
+
 test("a command cannot carry other params, which its owner would not see", (fresh) => {
   const { store } = fresh();
   const params = { command: "echo", args: ["hi"], sha: "evil" };
