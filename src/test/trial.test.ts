@@ -56,10 +56,13 @@ test("the owner's credential sends one empty alert, after the gate has already a
   const sent = await send();
   assert.equal(sent.status, 202, sent.text);
   assert.equal(JSON.parse(sent.text).waiting, true);
+  // The wait starts when the gate gets the request, which is later than the tap.
+  assert.match(JSON.parse(sent.text).message, /seconds after the gate got the request\.$/);
   assert.equal(pushes.length, 0);
   // A second tap does not send a second alert.
   const twice = await send();
   assert.deepEqual([twice.status, twice.text], [409, "an alert is already on its way"]);
+  assert.deepEqual(await sql(REFUSALS), [{ place: "trial", reason: "already_waiting", count: 1 }]);
 
   const { message, at } = await result();
   assert.equal(message, "fcm.googleapis.com accepted the alert (status 201).");
@@ -315,7 +318,7 @@ test("the page signs with a throwaway key that never leaves it, and shows the ho
   assert.equal(elements.secret.value, ""); // not left on the screen
 
   // Only a signed token and the public key were sent, and they match.
-  const body = JSON.parse(sent[0].init.body);
+  const body = JSON.parse(sent.find(({ path }) => path === "/trial/send")!.init.body);
   assert.deepEqual(Object.keys(body).sort(), ["endpoint", "key", "token"]);
   const raw = Buffer.from(phone.applicationServerKey);
   assert.deepEqual([raw.length, raw.toString("base64url")], [65, body.key]);
@@ -360,4 +363,31 @@ test("the page shows a refusal, whoever refused", async (t) => {
   assert.match(denied.elements.status.textContent, /not allowed/i);
   assert.equal(denied.sent.length, 0);
   assert.ok(sent.length > 0);
+});
+
+test("a second tap during the wait keeps the subscription that the alert goes to", async (t) => {
+  const gate = start(t);
+  const { tap } = await openPage(gate);
+  const first = tap("send");
+  while (!gate.pushes.length && JSON.parse((await gate.call("/trial/result")).text).waiting !== true) await pause(10);
+  const again = await openPage(gate); // the page was closed and opened again
+  await again.tap("send");
+  await first;
+  assert.deepEqual(again.steps, []); // nothing removed, nothing new
+  assert.deepEqual(again.sent.filter(({ path }) => path === "/trial/send"), []);
+  assert.match(again.elements.status.textContent, /accepted the alert \(status 201\)/);
+  assert.equal(gate.pushes.length, 1);
+});
+
+test("the page names a problem with the secret's characters, and sends nothing", { timeout: 20_000 }, async (t) => {
+  const gate = start(t);
+  for (const secret of ["", "two words", "caf\u00e9", "\u201cquoted\u201d", "a\u200bb"]) {
+    for (const button of ["send", "last"]) {
+      const { elements, steps, sent, tap } = await openPage(gate);
+      await Promise.race([tap(button, secret), pause(500)]); // it must not try again forever
+      assert.match(elements.status.textContent, /^The secret is empty, or has a character/, JSON.stringify([button, secret]));
+      assert.deepEqual([steps, sent], [[], []]);
+      assert.equal(elements[button].disabled, false);
+    }
+  }
 });

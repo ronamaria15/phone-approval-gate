@@ -69,10 +69,13 @@ export class TrialAlert {
       refuse("push_host_not_allowed");
       return new Response("the gate does not send to this push host", { status: 400 });
     }
-    if (this.result?.waiting) return new Response("an alert is already on its way", { status: 409 });
+    if (this.result?.waiting) {
+      refuse("already_waiting");
+      return new Response("an alert is already on its way", { status: 409 });
+    }
     const mine = this.result = {
       waiting: true,
-      message: `Turn the screen off now. The alert goes out ${times.delay / 1000} seconds after you tapped the button.`,
+      message: `Turn the screen off now. The alert goes out ${times.delay / 1000} seconds after the gate got the request.`,
     };
     this.keepRunning((async () => {
       await sleep(times.delay);

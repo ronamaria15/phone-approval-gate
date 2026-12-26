@@ -155,7 +155,7 @@ This finds out whether an alert from the gate reaches your phone when the screen
 1. Open **Chrome** on your phone, not in an Incognito tab. **Type** `https://`, the rest of your address, and `/trial` in the address bar yourself. Never open this page from a link, not even one from Claude: a copy of the page could steal the secret. If it says `not found`, the secret is not saved yet, or the new version is not deployed yet.
 2. Paste `OWNER_CREDENTIAL` into the field. If Chrome offers to save the password, say no.
 3. Tap **Send a test alert**. When Chrome asks, allow notifications.
-4. The page shows **Push host** and tells you to turn the screen off. Do it at once, and put the phone down. The gate sends the alert about 20 seconds after your tap, even if Chrome closes the page.
+4. The page shows **Push host** and tells you to turn the screen off. Do it at once, and put the phone down. The 20 seconds start when the gate gets the request, just before the page tells you this, and not at your tap. The gate then sends the alert, even if Chrome closes the page.
 5. Wait, and note the time when the phone lights up or makes a sound. It should show **Test alert**.
 6. Go back to the page. It says whether the push service accepted the alert, with a status number and the time. The difference between the two times is how long the alert took. If the page is gone, open it as in step 1, paste the secret, and tap **Show the last result**. The gate keeps the result for about 10 minutes.
 
@@ -178,6 +178,11 @@ For each of the three, tell Claude: did it arrive, how many seconds did it take,
 | `accepted the alert`, but nothing arrived | Google took it, but the phone did not show it. Check that Android allows notifications for Chrome **(?)**, and try once more. If it still fails, that is the result |
 | `refused the alert`, with a status | Google said no. Tell Claude the number |
 | `the gate does not send to this push host` | Chrome uses a host that the gate does not know. Tell Claude the name after **Push host** |
+| `No answer from fcm.googleapis.com` | Google did not answer within 10 seconds. The alert may still arrive, so wait a few minutes. If nothing comes, send it again. If this repeats, tell Claude |
+| `Notifications are not allowed for this page` | Chrome did not get your permission, so nothing was sent. On the page, tap Chrome's **More** menu (three dots), then **Site controls** (**Page info** in some versions), then **Permissions**, and allow **Notifications** **(?)** ([Chrome Help](https://support.google.com/chrome/answer/3220216?co=GENIE.Platform%3DAndroid), checked 2026-12-26 through a search summary only). Then try again |
+| `an alert is already on its way` | An alert is still waiting to go out, so the gate did not send a second one. Tap **Show the last result** to follow the first |
+| `The gate refused: not found (status 404)`, although the page opens | Part of the gate still runs with the settings from before you added the secret. Wait five minutes and try again |
+| `The secret is empty, or has a character that no secret has` | Nothing was sent. Copy the secret from your password manager again. It has only letters and digits |
 | `missing or wrong credential` | Paste the secret again |
 | `too many refused requests` | The secret is wrong, and too many wrong ones were tried today. The right one still works |
 | `The gate has no result` | More than 10 minutes have passed, or the gate restarted. If no alert came, send it again |
@@ -244,5 +249,6 @@ This deletes no data. Before you start it again after a leak, make new secrets.
 - That GitHub's phone app sends a push for an issue opened by a workflow. Part 4 finds out.
 - That Cloudflare lets through ntfy's buttons and Claude's connector.
 - That an alert through Chrome reaches the phone, and which push host Chrome uses. Part 9 finds out.
+- The names in Chrome's menu for allowing a page's notifications again.
 - The names of Android's battery saver and notification settings, and whether charging turns battery saver off. They differ between phones.
 - Which connector form Claude shows you.

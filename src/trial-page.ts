@@ -39,7 +39,6 @@ async function ask(path, secret, body) {
 }
 
 async function subscribe() {
-  if (await Notification.requestPermission() !== "granted") throw new Error("Notifications are not allowed for this page.");
   await navigator.serviceWorker.register("/trial-worker.js", { scope: "/trial", updateViaCache: "none" });
   const { pushManager } = await navigator.serviceWorker.ready;
   // Chrome ties a subscription to its key, so an older one cannot be used again.
@@ -80,6 +79,10 @@ const onTap = (id, work) => {
     button.disabled = true;
     say("Working.");
     try {
+      // The gate's rule for a secret. Some other characters cannot be sent at all.
+      if (!/^[\x21-\x7e]+$/.test(secret)) {
+        throw new Error("The secret is empty, or has a character that no secret has, such as a space or a curly quote. Paste it again.");
+      }
       await work(secret);
     } catch (err) {
       say(err.message);
@@ -88,7 +91,11 @@ const onTap = (id, work) => {
   };
 };
 onTap("send", async (secret) => {
-  say((await ask("/trial/send", secret, await subscribe())).message);
+  if (await Notification.requestPermission() !== "granted") throw new Error("Notifications are not allowed for this page.");
+  // Subscribing again would cancel an alert that still waits, so show that one.
+  if (!(await ask("/trial/result", secret)).waiting) {
+    say((await ask("/trial/send", secret, await subscribe())).message);
+  }
   await showResult(secret);
 });
 onTap("last", showResult);
