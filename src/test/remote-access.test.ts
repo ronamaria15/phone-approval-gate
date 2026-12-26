@@ -37,7 +37,7 @@ function start(t: TestContext, outbound?: Options["outbound"]) {
     return { status: res.status, text, json: () => JSON.parse(text) };
   };
   return {
-    mf, phone, post, replies, logs,
+    mf, callObject, phone, post, replies, logs,
     // The official MCP client, connected the way a Claude custom connector is:
     // an address and one fixed header.
     agent: async (credential = REQUEST_CREDENTIAL) => {
@@ -448,4 +448,32 @@ test("the largest action the phone can show fits in the size limit, however it i
   const res = await post("/mcp", mcpHeaders, longest);
   assert.equal(res.json().result.isError, undefined, res.text);
   assert.deepEqual(await sql("SELECT LENGTH(summary) AS n FROM requests"), [{ n: 200 }]);
+});
+
+test("a body that breaks off is refused and counted", async (t) => {
+  const { callObject, sql } = start(t);
+  for (const [path, credential] of [["/mcp", REQUEST_CREDENTIAL], ["/spend", SPEND_CREDENTIAL]]) {
+    const res = await callObject("/test/broken-body", JSON.stringify({ path, credential }));
+    assert.deepEqual([res.status, await res.text()], [400, "could not read the request"], path);
+  }
+  assert.deepEqual(await sql(REFUSALS), [
+    { place: "mcp", reason: "unreadable", count: 1 },
+    { place: "spend", reason: "unreadable", count: 1 },
+  ]);
+});
+
+test("a malformed spend or an insecure decision that names a real request is logged on it", async (t) => {
+  const { create, mf, post, spend, sql } = start(t);
+  const request = await create();
+  for (let i = 0; i < 3; i++) {
+    assert.equal((await spend(request, SPEND_CREDENTIAL, { command_only: "yes" })).status, 400);
+    assert.equal((await mf.dispatchFetch(approveLink(request).replace("https:", "http:"), { method: "POST" })).status, 403);
+  }
+  // Without a real request there is nothing to name, and nothing breaks.
+  assert.equal((await post("/spend", bearer(SPEND_CREDENTIAL), { request_id: "nope" })).status, 400);
+  assert.equal((await mf.dispatchFetch("http://gate.example/decide?request=nope", { method: "POST" })).status, 403);
+  assert.deepEqual(await sql("SELECT request_id, event, detail_json FROM events WHERE event <> 'requested' ORDER BY seq"), [
+    { request_id: request.id, event: "refused", detail_json: '{"reason":"bad_request","covers_rest_of_day":true}' },
+    { request_id: request.id, event: "rejected", detail_json: '{"reason":"not_https","covers_rest_of_day":true}' },
+  ]);
 });

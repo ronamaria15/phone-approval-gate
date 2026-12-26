@@ -179,10 +179,25 @@ export class ApprovalStore {
     return (n ?? 0) > FULL_DETAIL;
   }
 
-  // A refusal of a real request goes in the audit log. The count beside it
-  // stops the log from growing without limit (ADR 0007).
+  // A refusal of a real request goes in the audit log. All requests share the
+  // first 100 a day that are logged one by one. After that, each request still
+  // gets its own event, so a flood on one cannot hide another (ADR 0007).
   refuseRequest(id: string, place: string, event: "refused" | "rejected", reason: string): void {
     if (this.countRefusal(place, `known_request_${reason.replaceAll(" ", "_")}`)) this.logEvent(id, null, event, { reason });
+    else this.noteRefusal(id, event, reason);
+  }
+
+  // Writes one event that covers this refusal and any more like it today, for
+  // this request and reason. The log itself says whether it is there already,
+  // so repeats and restarts add nothing. How many there were is only in the
+  // count, which the caller must add. An unknown id has no log to go in.
+  noteRefusal(id: string, event: "refused" | "rejected", reason: string): void {
+    const detail = { reason, covers_rest_of_day: true };
+    const today = Date.parse(this.today());
+    const noted = this.db.all(`SELECT 1 FROM events INDEXED BY events_refused
+        WHERE event IN ('refused', 'rejected') AND request_id = ? AND event = ? AND detail_json = ? AND at >= ? AND at < ? LIMIT 1`,
+      id, event, JSON.stringify(detail), today, today + 24 * HOUR_MS);
+    if (noted.length === 0 && this.get(id)) this.logEvent(id, null, event, detail);
   }
 
   // Rows are never deleted, so the event this many back shows how fast the log
@@ -226,18 +241,25 @@ export class ApprovalStore {
   // retry does not create a second question. A key reused for a different
   // action is rejected, never silently matched to the wrong request.
   createWithKey(action: Action, ttlMs: number, key: string): { request: ApprovalRequest; reused: boolean } {
-    return this.db.transaction(() => {
+    const outcome = this.db.transaction(() => {
       const [row] = this.db.all<RequestRow>("SELECT * FROM requests WHERE idempotency_key = ?", key);
       if (row) {
+        // These errors are thrown below, because throwing here would undo the note.
         if (row.hash !== hashAction(action)) {
-          throw new Error("idempotency_key already used for a different action");
+          this.noteRefusal(row.id, "refused", "different_action");
+          return new Error("idempotency_key already used for a different action");
         }
-        if (this.isLogBusy()) throw new LimitReached("too_many_calls", "too many calls in the last hour. Try again later");
+        if (this.isLogBusy()) {
+          this.noteRefusal(row.id, "refused", "too_many_calls");
+          return new LimitReached("too_many_calls", "too many calls in the last hour. Try again later");
+        }
         this.logEvent(row.id, null, "reused", { idempotency_key: key });
         return { request: toRequest(row), reused: true };
       }
       return { request: this.insert(action, ttlMs, key), reused: false };
     });
+    if (outcome instanceof Error) throw outcome;
+    return outcome;
   }
 
   get(id: string): ApprovalRequest | undefined {
@@ -310,6 +332,7 @@ export class ApprovalStore {
     }
     if (this.isLogBusy()) {
       this.countRefusal("mcp", "too_many_calls");
+      this.noteRefusal(id, "refused", "too_many_calls");
       return { result: "rate_limited" };
     }
     const outcome: CheckResult =

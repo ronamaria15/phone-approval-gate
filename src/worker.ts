@@ -22,23 +22,27 @@ const PATHS = ["/decide", "/mcp", "/spend"];
 const MAX_BODY_BYTES = 32 * 1024;
 
 // Reads the body in pieces and stops at the limit, whatever length the caller
-// claimed. Null means too large.
-async function readBody(request: Request): Promise<string | null> {
+// claimed. A connection that breaks partway is "unreadable".
+async function readBody(request: Request): Promise<{ text: string } | { problem: "too_large" | "unreadable" }> {
   const decoder = new TextDecoder();
   let text = "";
   let size = 0;
   if (request.body) {
     const reader = request.body.getReader();
-    for (let part = await reader.read(); !part.done; part = await reader.read()) {
-      size += part.value.byteLength;
-      if (size > MAX_BODY_BYTES) {
-        reader.cancel().catch(() => {}); // the answer does not wait for this
-        return null;
+    try {
+      for (let part = await reader.read(); !part.done; part = await reader.read()) {
+        size += part.value.byteLength;
+        if (size > MAX_BODY_BYTES) {
+          reader.cancel().catch(() => {}); // the answer does not wait for this
+          return { problem: "too_large" };
+        }
+        text += decoder.decode(part.value, { stream: true });
       }
-      text += decoder.decode(part.value, { stream: true });
+    } catch {
+      return { problem: "unreadable" };
     }
   }
-  return text + decoder.decode();
+  return { text: text + decoder.decode() };
 }
 
 // Compares digests, so the time taken says nothing about how close a guess was.
@@ -78,11 +82,13 @@ export class Gate {
         : this.refuseCaller(request, place, spendCredential, requestCredential);
       if (no) return no;
       const body = await readBody(request);
-      if (body === null) {
-        this.store.countRefusal(place, "too_large");
-        return new Response("request is too large", { status: 413 });
+      if ("problem" in body) {
+        this.store.countRefusal(place, body.problem);
+        return body.problem === "too_large"
+          ? new Response("request is too large", { status: 413 })
+          : new Response("could not read the request", { status: 400 });
       }
-      return mcp ? this.mcp(request, body) : this.spend(body);
+      return mcp ? this.mcp(request, body.text) : this.spend(body.text);
     }
     const { status, message } = handleDecision(this.store, webhookSecret, searchParams, this.ownerId);
     // 400 and 403 mean there was no valid signature. Anyone who has one is
@@ -105,6 +111,9 @@ export class Gate {
     const given = bearer(request);
     const exposed = same(given, this.config.requestCredential) || same(given, this.config.spendCredential);
     this.store.countRefusal(place, exposed ? "exposed_credential" : "not_https");
+    // A decision names its request in the address, so the request's log says so.
+    const id = place === "decide" ? new URL(request.url).searchParams.get("request") : null;
+    if (id) this.store.noteRefusal(id, "rejected", "not_https");
     return this.refuseStranger(place, "use HTTPS", 403);
   }
 
@@ -143,6 +152,8 @@ export class Gate {
     const body = SpendBody.safeParse(json);
     if (!body.success) {
       this.store.countRefusal("spend", "bad_request");
+      const named = z.object({ request_id: z.string() }).safeParse(json);
+      if (named.success) this.store.noteRefusal(named.data.request_id, "refused", "bad_request");
       return refused(400, "bad_request");
     }
     const { request_id, hash, command_only } = body.data;

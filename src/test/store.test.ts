@@ -34,7 +34,7 @@ test("both databases have the same tables, triggers, and version", async () => {
   const inObject = schema(await durable(query));
 
   assert.deepEqual(inFile.map((r) => r.name), [
-    "events", "refusals", "requests", "users",
+    "events_refused", "events", "refusals", "requests", "users",
     "events_no_delete", "events_no_update", "refusals_never_deleted", "refusals_never_replaced", "refusals_only_go_up", "requests_consumed_once", "requests_decided_is_final",
   ]);
   // The version is the one planned difference: Cloudflare refuses user_version.
@@ -46,12 +46,27 @@ test("both databases have the same tables, triggers, and version", async () => {
 test("a version 2 Durable Object upgrades in place and keeps its history", async () => {
   const sql = async (query: string) => (await callObject("/test/sql", query, "upgrade")).json();
   const { id } = await (await callObject("/test/create", JSON.stringify({ type: "t", target: "t", params: {}, summary: "s" }), "upgrade")).json() as { id: string };
-  // Version 3 only adds this table, so without it the object is as version 2 left it.
+  // Versions 3 and 4 only add these, so without them the object is as version 2 left it.
   await sql("DROP TABLE refusals");
+  await sql("DROP INDEX events_refused");
   await sql("UPDATE schema_version SET version = 2");
   assert.deepEqual(await sql("SELECT * FROM refusals"), []); // opening it again upgrades it
-  assert.deepEqual(await sql("SELECT version FROM schema_version"), [{ version: 3 }]);
+  assert.deepEqual(await sql("SELECT version FROM schema_version"), [{ version: 4 }]);
   assert.deepEqual(await sql("SELECT request_id, event FROM events"), [{ request_id: id, event: "requested" }]);
   assert.deepEqual(await sql("SELECT name FROM sqlite_master WHERE name LIKE 'refusals_%' ORDER BY name"),
     [{ name: "refusals_never_deleted" }, { name: "refusals_never_replaced" }, { name: "refusals_only_go_up" }]);
+});
+
+test("a version 3 Durable Object upgrades in place and keeps its history", async () => {
+  const sql = async (query: string) => (await callObject("/test/sql", query, "upgrade-3")).json();
+  const { id } = await (await callObject("/test/create", JSON.stringify({ type: "t", target: "t", params: {}, summary: "s" }), "upgrade-3")).json() as { id: string };
+  await sql(`INSERT INTO events (request_id, event, detail_json, at) VALUES ('${id}', 'refused', '{"reason":"expired"}', 5)`);
+  await sql("INSERT INTO refusals VALUES ('2026-12-25', 'spend', 'not_found', 1, 7, 7)");
+  // Version 4 only adds this index, so without it the object is as version 3 left it.
+  await sql("DROP INDEX events_refused");
+  await sql("UPDATE schema_version SET version = 3");
+  assert.deepEqual(await sql("SELECT request_id, event FROM events INDEXED BY events_refused WHERE event IN ('refused', 'rejected')"), [{ request_id: id, event: "refused" }]);
+  assert.deepEqual(await sql("SELECT version FROM schema_version"), [{ version: 4 }]);
+  assert.deepEqual(await sql("SELECT event FROM events ORDER BY seq"), [{ event: "requested" }, { event: "refused" }]);
+  assert.deepEqual(await sql("SELECT reason, count FROM refusals"), [{ reason: "not_found", count: 1 }]);
 });

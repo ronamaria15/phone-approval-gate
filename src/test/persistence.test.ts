@@ -105,7 +105,42 @@ const V2_CHANGE = `
       PRAGMA user_version = 2;
 `;
 
-for (const [version, schema] of [[1, V1_SCHEMA], [2, V1_SCHEMA + V2_CHANGE]] as const)
+// What version 3 added, exactly as it shipped (PR #14). Do not update this copy.
+const V3_CHANGE = `
+  CREATE TABLE refusals (
+    day      TEXT NOT NULL,
+    place    TEXT NOT NULL,
+    reason   TEXT NOT NULL,
+    count    INTEGER NOT NULL,
+    first_at INTEGER NOT NULL,
+    last_at  INTEGER NOT NULL,
+    PRIMARY KEY (day, place, reason)
+  ) WITHOUT ROWID;
+  CREATE TRIGGER refusals_only_go_up BEFORE UPDATE ON refusals
+  WHEN NEW.count <> OLD.count + 1 OR NEW.last_at < OLD.last_at OR NEW.first_at <> OLD.first_at
+    OR NEW.day <> OLD.day OR NEW.place <> OLD.place OR NEW.reason <> OLD.reason
+  BEGIN
+    SELECT RAISE(ABORT, 'refusal counts only go up');
+  END;
+  -- INSERT OR REPLACE swaps a row without firing the other two triggers. This
+  -- one also runs for the gate's own INSERT ... ON CONFLICT, so it allows only
+  -- the next count.
+  CREATE TRIGGER refusals_never_replaced BEFORE INSERT ON refusals
+  WHEN NEW.count IS NOT 1 + (SELECT COALESCE(MAX(count), 0) FROM refusals
+      WHERE day = NEW.day AND place = NEW.place AND reason = NEW.reason)
+    OR EXISTS (SELECT 1 FROM refusals WHERE day = NEW.day AND place = NEW.place AND reason = NEW.reason
+      AND (first_at IS NOT NEW.first_at OR last_at > NEW.last_at))
+  BEGIN
+    SELECT RAISE(ABORT, 'refusal counts only go up');
+  END;
+  CREATE TRIGGER refusals_never_deleted BEFORE DELETE ON refusals
+  BEGIN
+    SELECT RAISE(ABORT, 'refusal counts cannot be deleted');
+  END;
+  PRAGMA user_version = 3;
+`;
+
+for (const [version, schema] of [[1, V1_SCHEMA], [2, V1_SCHEMA + V2_CHANGE], [3, V1_SCHEMA + V2_CHANGE + V3_CHANGE]] as const)
 test(`a version ${version} database upgrades in place and keeps its history`, () => {
   const dir = mkdtempSync(join(tmpdir(), "gate-test-"));
   const path = join(dir, "approvals.db");
@@ -126,12 +161,13 @@ test(`a version ${version} database upgrades in place and keeps its history`, ()
     openDatabase(path, OWNER, "Owner").close();
     const db = openDatabase(path, OWNER, "Owner"); // a second open must not migrate again
     const store = new ApprovalStore(sqliteFile(db));
-    assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 3);
+    assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 4);
     assert.equal(store.get("old-1")?.approverId, OWNER);
     assert.equal((db.prepare("SELECT COUNT(*) AS n FROM events").get() as { n: number }).n, 1);
     assert.deepEqual(store.consume("old-1", hash), { result: "consumed" });
     assert.deepEqual(store.consume("old-1", hash), { result: "refused", reason: "already_consumed" });
     store.countRefusal("spend", "wrong_credential");
+    store.noteRefusal("old-1", "refused", "bad_request"); // uses the new index
     assert.throws(() => db.exec("UPDATE requests SET consumed_at = 1 WHERE id = 'old-1'"), /already used/);
     db.close();
   } finally {

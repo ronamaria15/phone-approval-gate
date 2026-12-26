@@ -138,7 +138,7 @@ Add a custom connector with the address `https://<your worker>/mcp` and a reques
 
 ### Finding refused callers
 
-Refusals that belong to a request are in the `events` table with everything else. Those that belong to no request, such as a missing or wrong credential or a forged link for an unknown request, are counted in the `refusals` table, one row per day, place, and reason. ADR 0006 lists the reasons and the few things that are not counted. After 100 in a day, a reason continues in blocks: a count of 3 on `wrong_credential_x100` means up to 300 more. A reason that starts with `known_request_` is about a real request, and its first 100 a day are also in `events` (ADR 0007). In Cloudflare's Data Studio, open the object named `gate` and run:
+Refusals that belong to a request are in the `events` table with everything else. Those that belong to no request, such as a missing or wrong credential or a forged link for an unknown request, are counted in the `refusals` table, one row per day, place, and reason. ADR 0006 lists the reasons and the few things that are not counted. After 100 in a day, a reason continues in blocks: a count of 3 on `wrong_credential_x100` means up to 300 more. A reason that starts with `known_request_` is about a real request, and its first 100 a day are also in `events`. After those, each request still gets one event a day for each reason, marked `covers_rest_of_day`, so you can always see which requests were attacked (ADR 0007). In Cloudflare's Data Studio, open the object named `gate` and run:
 
 ```sql
 SELECT * FROM refusals ORDER BY day DESC;
