@@ -151,6 +151,8 @@ The interface is synchronous on purpose. It fits a move to Render **with a paid 
 
 **As built in task 2.3.** [ADR 0006](0006-remote-access.md) records the details. Two things differ from this ADR: the project stays on version 1 of the MCP SDK instead of using `createMcpHandler`, and the build now makes one bundled file to deploy. The credentials are named `REQUEST_CREDENTIAL` and `SPEND_CREDENTIAL`.
 
+**As built in task 2.5.** [ADR 0008](0008-deploy-and-check-the-live-gate.md) records the deploy settings, the health check, and the attacks on the deployed Worker. The owner's steps are in [SETUP.md](../SETUP.md).
+
 ### Switching hosts safely
 
 If two hosts are live with copies of the same approval, each could allow it to be spent once. That is two uses of one approval. So never run both, and never copy live approvals:

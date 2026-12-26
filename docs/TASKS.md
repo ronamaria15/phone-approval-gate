@@ -27,12 +27,12 @@ Work from top to bottom, one task per PR. **Owner** marks steps only the owner c
 - [x] **2.4 Limit abuse of the public address.**
   - Done when: repeated bad requests are rate limited, oversized requests are refused, and tests cover both.
   - Needs: 2.3
-- [ ] **2.5 Deploy automatically when `main` changes.**
+- [x] **2.5 Deploy automatically when `main` changes.**
   - Done when: a merge deploys only after tests pass, a failed health check is reported, and going back to the previous version is documented. A check can run the database attacks against the deployed Worker, using a separate test object.
   - Needs: 2.4
-- [ ] **2.5a Owner: connect Cloudflare to this repository.** Follow the steps in ADR 0005: two-factor sign-in on, preview builds off, and `npm run deploy` as the deploy command. Add the secrets in Cloudflare's dashboard, never in chat, the repo, or a Claude environment.
+- [ ] **2.5a Owner: connect Cloudflare to this repository.** Follow Parts 1 to 7 of [SETUP.md](SETUP.md): two-factor sign-in on, preview builds off, and `npm run deploy` as the deploy command. Add the secrets in Cloudflare's dashboard, never in chat, the repo, or a Claude environment.
   - Needs: 2.5
-- [ ] **2.6 Owner: test on a real phone.** Approve one request, deny one, and let one expire. Check that the notification shows the real command.
+- [ ] **2.6 Owner: test on a real phone.** Follow Part 8 of [SETUP.md](SETUP.md). Approve one request, deny one, and let one expire. Check that the notification shows the real command.
   - Needs: 2.5a, with the database attacks refused by the deployed Worker
 
 ## Milestone 3: The first real gated action
@@ -40,6 +40,7 @@ Work from top to bottom, one task per PR. **Owner** marks steps only the owner c
 - [ ] **3.1 Merge a PR only after phone approval.** The Claude session asks and waits. It then gives the request id and hash to a GitHub Action, which spends the approval and merges.
   - Done when: the approval names the repository, PR number, and exact commit. A new commit after approval causes a refusal. Deny, timeout, and an unreachable gate all leave the PR unmerged.
   - The Action itself checks that the approved action names this repository, PR, and commit. It never trusts the session for that.
+  - A merge made with GitHub's built-in token starts no workflow, so the health check would not run (ADR 0008).
   - The workflow and its merge credential must be out of reach of the PR being merged.
   - Needs: 2.6, 1.2, and the owner's choice of how to stop Claude's own GitHub access from merging (ADR 0005)
 - [ ] **3.2 Owner: try it on a harmless PR**, then decide whether it replaces tapping Merge.

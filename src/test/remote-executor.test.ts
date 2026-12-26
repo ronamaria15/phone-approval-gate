@@ -18,11 +18,11 @@ const credential = "p".repeat(32);
 // HTTPS, so its real fetch is pointed at this local server instead.
 async function start(t: TestContext, answer: (res: ServerResponse, req: IncomingMessage) => void) {
   const dir = mkdtempSync(join(tmpdir(), "remote-test-"));
-  const seen: { url?: string; auth?: string; body: string }[] = [];
+  const seen: { url?: string; auth?: string; agent?: string; body: string }[] = [];
   const server = createServer(async (req, res) => {
     let body = "";
     for await (const chunk of req) body += chunk;
-    seen.push({ url: req.url, auth: req.headers.authorization, body });
+    seen.push({ url: req.url, auth: req.headers.authorization, agent: req.headers["user-agent"], body });
     answer(res, req);
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -52,7 +52,7 @@ test("a spent approval runs the action the gate returned", async (t) => {
   send = reply(200, { result: "consumed", action: gate.action });
   assert.deepEqual(await gate.run(), { ran: true, exitCode: 0 });
   assert.equal(gate.ran(), true);
-  assert.deepEqual(gate.seen, [{ url: "/spend", auth: `Bearer ${credential}`, body: JSON.stringify({ request_id: "r1", hash: hashAction(gate.action), command_only: true }) }]);
+  assert.deepEqual(gate.seen, [{ url: "/spend", auth: `Bearer ${credential}`, agent: "phone-agent-gate-executor/1.0", body: JSON.stringify({ request_id: "r1", hash: hashAction(gate.action), command_only: true }) }]);
 });
 
 test("a remote executor runs nothing on a refusal or an unclear answer", async (t) => {

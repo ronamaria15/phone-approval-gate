@@ -1,0 +1,56 @@
+name: Health
+
+# After each merge, waits for Cloudflare to deploy it, then checks that the new
+# version works. It holds no secret. Start it by hand to check again.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+# A newer merge replaces the version that an older run is waiting for.
+concurrency:
+  group: health
+  cancel-in-progress: true
+
+jobs:
+  health:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20 # the check itself gives up after 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx tsc -p tsconfig.json
+      - run: node dist/health-check.js
+        env:
+          GATE_URL: ${{ vars.GATE_URL }}
+          GATE_COMMIT: ${{ github.sha }}
+
+  # Assigning an issue is something GitHub's phone app can send a push for. A
+  # failed run alone is not. Only this job can write, and it runs no project code.
+  report:
+    needs: health
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.health.result != 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - run: |
+          gh issue create --repo "$GITHUB_REPOSITORY" --assignee "$GITHUB_REPOSITORY_OWNER" \
+            --title "The gate failed its health check" \
+            --body "Open the run to see why: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID
+
+          What each message means is in docs/SETUP.md, under \"If the health check fails\". Close this issue once a new run passes."
+        env:
+          GH_TOKEN: ${{ github.token }}

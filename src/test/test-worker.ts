@@ -6,7 +6,7 @@ import { OWNER, storeCases, testClock } from "./store-cases.js";
 // Only for tests: never deploy this file. It runs the real Worker unchanged,
 // and gives the Durable Object extra calls that seed and inspect it. The
 // Worker never forwards these paths, so only a test holding the object can.
-export { default } from "../worker.js";
+export { AttackCheck, default } from "../worker.js";
 
 export class Gate extends DeployedGate {
   constructor(private testState: { storage: DurableStorage }, env: Env) {
