@@ -35,8 +35,7 @@ test("notifier posts JSON to the ntfy server and reports success", async () => {
     seen = { url: String(url), body: String(init.body), auth: (init.headers as Record<string, string>).Authorization };
     return new Response("ok", { status: 200 });
   }) as typeof fetch;
-  const ok = await new NtfyNotifier({ ...cfg, token: "tok" }, fakeFetch).notify(req);
-  assert.equal(ok, true);
+  await new NtfyNotifier({ ...cfg, token: "tok" }, fakeFetch).notify(req);
   assert.equal(seen?.url, "https://ntfy.example");
   assert.equal(seen?.auth, "Bearer tok");
   assert.equal(JSON.parse(seen!.body).topic, "topic-xyz");
@@ -148,6 +147,19 @@ test("the longest action the gate accepts stays within ntfy's limits", () => {
   }
 });
 
+test("a refusal from ntfy says why, using only its numbers", async () => {
+  const req = fresh().store.create(action, 60_000);
+  for (const [status, body, name] of [
+    [429, '{"code":42908,"http":429,"error":"topic-xyz"}', "ntfy answered 429, code 42908"],
+    [400, '{"code":"topic-xyz"}', "ntfy answered 400"],
+    [502, "<html>topic-xyz</html>", "ntfy answered 502"],
+    [500, "null", "ntfy answered 500"],
+  ] as const) {
+    const refuse = (async () => new Response(body, { status })) as typeof fetch;
+    await assert.rejects(new NtfyNotifier(cfg, refuse).notify(req), { name, message: name });
+  }
+});
+
 test("a hung ntfy server or a redirect is a failure, and the links go nowhere else", async (t) => {
   const seen: string[] = [];
   const server = createServer((req, res) => {
@@ -159,7 +171,7 @@ test("a hung ntfy server or a redirect is a failure, and the links go nowhere el
   t.after(() => { server.closeAllConnections(); server.close(); });
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const req = fresh().store.create(action, 60_000);
-  assert.equal(await new NtfyNotifier({ ...cfg, server: `${base}/redirect` }).notify(req), false);
+  await assert.rejects(new NtfyNotifier({ ...cfg, server: `${base}/redirect` }).notify(req), { name: "ntfy answered 307" });
   await assert.rejects(new NtfyNotifier({ ...cfg, server: `${base}/hang` }, fetch, 100).notify(req), { name: "TimeoutError" });
   assert.deepEqual(seen, ["/redirect", "/hang"]);
 });

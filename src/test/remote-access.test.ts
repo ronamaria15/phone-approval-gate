@@ -318,14 +318,17 @@ test("a failed notification leaves the request waiting and leaks nothing", async
   let calls = 0;
   const { agent, sql, replies, logs } = start(t, async () => { calls++; return answer(); });
   const { call } = await agent();
-  assert.equal((await call("request_approval", action)).notification_sent, false);
+  const down = await call("request_approval", action);
+  assert.deepEqual([down.notification_sent, down.notification_error], [false, "ntfy answered 500"]); // how the simulator reports a server that failed
   // The message holds working Approve links, so it must not follow a redirect.
   answer = async () => new Response(null, { status: 307, headers: { Location: "https://elsewhere.example/" } });
   calls = 0;
-  assert.equal((await call("request_approval", action)).notification_sent, false);
+  const refused = await call("request_approval", action);
+  assert.deepEqual([refused.notification_sent, refused.notification_error], [false, "ntfy answered 307"]);
   assert.equal(calls, 1);
   assert.deepEqual(await sql("SELECT status FROM requests"), [{ status: "pending" }, { status: "pending" }]);
-  assert.deepEqual(await sql("SELECT detail_json FROM events WHERE event = 'notified'"), [{ detail_json: '{"ok":false}' }, { detail_json: '{"ok":false}' }]);
+  assert.deepEqual(await sql("SELECT detail_json FROM events WHERE event = 'notified'"), 
+    [{ detail_json: '{"ok":false,"reason":"ntfy answered 500"}' }, { detail_json: '{"ok":false,"reason":"ntfy answered 307"}' }]);
   leaksNothing([...replies, ...logs]);
 });
 
