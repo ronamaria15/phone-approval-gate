@@ -157,6 +157,12 @@ test("the attack check reports each protection that is missing", () => {
     ["refusals_only_go_up", ["lower a refusal count"]],
     ["refusals_never_deleted", ["delete a refusal count"]],
     ["refusals_never_replaced", ["replace a refusal count"]],
+    ["phone_setups_never_changed", ["change a phone setup"]],
+    ["phone_setups_never_deleted", ["delete the newest phone setup, so the one before it counts again"]],
+    ["phone_setups_only_added", ["replace a phone setup"]],
+    ["push_key_never_changed", ["change the push key"]],
+    ["push_key_never_deleted", ["delete the push key"]],
+    ["push_key_made_once", ["replace the push key"]],
   ];
   for (const [trigger, expected] of missing) {
     const db = fresh();

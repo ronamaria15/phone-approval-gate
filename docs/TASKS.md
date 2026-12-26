@@ -35,9 +35,10 @@ Work from top to bottom, one task per PR. **Owner** marks steps only the owner c
 - [x] **2.5b Try one alert through Chrome.** Follow ADR 0009. A small trial page, on the live gate, that sends one fixed alert to the phone that opened it.
   - Done when: only `OWNER_CREDENTIAL` can send it, after a short delay so the screen can be off. The alert says only that it is a test, and holds nothing from a request and no link that can approve. A wrong secret is refused, logged, and counted. The page shows the push host's name, and any refusal. ADR 0009 point 11 (allowed hosts) and the throwaway key in point 14 apply. Without the secret, only this page is closed and everything else works as before. SETUP.md has the owner's steps, and its Part 8 says that task 2.6 now waits for Chrome.
   - Needs: 2.5a
-- [ ] **2.5c Owner: try the alert.** Test with the screen off, on mobile data, and with battery saver on. Write in this file whether each arrived, how fast, and the push host the page showed. If none arrive, stop here and choose another way (ADR 0009). If only some do, write down whether to go on.
+- [x] **2.5c Owner: try the alert.** Test with the screen off, on mobile data, and with battery saver on. Write in this file whether each arrived, how fast, and the push host the page showed. If none arrive, stop here and choose another way (ADR 0009). If only some do, write down whether to go on.
+  - **Result:** on 2026-12-26 the owner reported that the test alert arrived. The push host was `fcm.googleapis.com`, because the gate sends to no other. How long it took, and whether the screen was off, were not reported. The tests on mobile data and with battery saver on were not done: the owner decided to go on without them.
   - Needs: 2.5b
-- [ ] **2.5d Set up one phone.** Follow ADR 0009, points 5 to 8 and 14. This replaces the trial page. ntfy still sends the alerts.
+- [x] **2.5d Set up one phone.** Follow ADR 0009, points 5 to 8 and 14. This replaces the trial page. ntfy still sends the alerts.
   - Done when: only `OWNER_CREDENTIAL` can set up a phone, a wrong one is refused, logged, and counted, and one is active at a time, even with simultaneous setups. The setups are listed after the secret is entered. Signatures from a replaced phone, or from before the secret changed, are refused and logged. The table of setups cannot be changed or deleted from. Old databases upgrade.
   - Needs: 2.5c, with alerts that arrived or the owner's decision to go on
 - [ ] **2.5e Send real alerts, and approve on the page.** Follow ADR 0009, points 1 to 4 and 9 to 13.

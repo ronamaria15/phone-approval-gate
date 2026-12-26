@@ -1,6 +1,6 @@
 # Setting up the gate from your phone
 
-These are the owner's steps for tasks 2.5a, 2.5c, and 2.6. You need a browser, the ntfy app, and a password manager. They are meant to work without a computer, but nobody has tried them on a phone yet. Do the parts in order.
+These are the owner's steps for tasks 2.5a, 2.5d, and 2.6. You need a browser, the ntfy app, and a password manager. They are meant to work without a computer, but nobody has tried them on a phone yet. Do the parts in order.
 
 **Never paste a secret into a chat, a GitHub comment, or this repository.** Copy it from your password manager straight into the field that needs it. Claude never needs to see one.
 
@@ -91,7 +91,7 @@ For the first four, check that the type is **Secret** before you save. A **Text*
 
 1. Run **Actions > Health** again. It should now pass. Close the issue it opened before.
 2. Open `<your address>/health` in your browser. It should show `"status": "ok"`. The `commit` should match the newest commit on `main`. If it says `not at its own address`, `PUBLIC_BASE_URL` is wrong: correct it as in Part 5.
-3. Open `<your address>/attack-check`. It should say `every attack was refused`. This tried 16 attacks on a separate test database, never on your real one. `not_checked` names a known gap.
+3. Open `<your address>/attack-check`. It should say `every attack was refused`. This tried 22 attacks on a separate test database, never on your real one. `not_checked` names a known gap.
 
 **Do not go on unless all three are right.** You can open both pages at any time.
 
@@ -114,7 +114,7 @@ Check twice that you did not paste `SPEND_CREDENTIAL`.
 
 ## Part 8: Try it (task 2.6)
 
-**Task 2.6 now waits for Chrome. Skip this part and go to [Part 9](#part-9-try-one-alert-through-chrome-task-25c).** ntfy refused the alerts from Cloudflare, so the gate may move to alerts through Chrome (ADR 0009). The steps below are for ntfy. Task 2.5e will rewrite them, so do not tick 2.6 for them.
+**Task 2.6 now waits for Chrome. Skip this part and go to [Part 9](#part-9-set-up-this-phone-task-25d).** ntfy refused the alerts from Cloudflare, so the gate will move to alerts through Chrome (ADR 0009). The steps below are for ntfy. Task 2.5e will rewrite them, so do not tick 2.6 for them.
 
 Start a new Claude chat with the connector turned on. Nothing runs in these tests. They only ask, and wait for your answer.
 
@@ -138,58 +138,72 @@ Either way, the change to `main` starts another deploy and another Health run. T
 
 Claude sessions can now ask for approval through this connector. Until task 3.1 is done, an approval does not merge anything by itself.
 
-## Part 9: Try one alert through Chrome (task 2.5c)
+## Part 9: Set up this phone (task 2.5d)
 
-This finds out whether an alert from the gate reaches your phone when the screen is off. The alert is only a test, and there is nothing to approve.
+This tells the gate which Chrome is yours, and sends that Chrome one test alert. **Requests still reach you through ntfy.** Task 2.5e will let you switch.
 
-### Add the secret
+You need `OWNER_CREDENTIAL`. If it is not in Cloudflare yet:
 
-1. In your password manager, generate one more password, with the same choices as in Part 1: length **40**, letters and digits, no symbols or spaces. Save it as `OWNER_CREDENTIAL`.
+1. In your password manager, generate one more password, with the same choices as in Part 1. It must be different from the others. Save it as `OWNER_CREDENTIAL`. **Never give it to Claude, and never type it in a chat.** Whoever has it can put their own phone in place of yours.
+2. In Cloudflare, open the Worker, then **Settings > Variables and Secrets > Add**. Choose the type **Secret**, enter the name, paste the value, and select **Deploy**.
+3. Open `<your address>/health`. It should still say `ok`. If it says `not configured`, the secret is too short, has a space, or is the same as another one.
 
-   It must be new, and different from the others. **Never give it to Claude, and never type it in a chat.** Later it will be able to approve.
-2. In Cloudflare, open the Worker, then **Settings > Variables and Secrets > Add**. Choose the type **Secret**, enter the name `OWNER_CREDENTIAL`, paste the value, and select **Deploy**.
-3. Open `<your address>/health`. It should still say `ok`. If it says `not configured`, the secret is too short, has a space, or is the same as another one. The gate refuses everything until you correct or delete it.
+### Put the page on your Home screen
 
-### Send the first alert, with the screen off
+Do this once. Chrome can take away the notification permission from sites you rarely use, but [not from installed web apps](https://blog.google/chromium/automatic-notification-permission/) (checked 2026-12-26).
 
-1. Open **Chrome** on your phone, not in an Incognito tab. **Type** `https://`, the rest of your address, and `/trial` in the address bar yourself. Never open this page from a link, not even one from Claude: a copy of the page could steal the secret. If it says `not found`, the secret is not saved yet, or the new version is not deployed yet.
+1. Open **Chrome** on your phone, not in an Incognito tab.
+2. **Type** the address yourself: `https://`, the rest of your address from Part 3, and `/setup`. If it says `not found`, the secret is not saved yet, or the new version is not deployed yet.
+3. Tap Chrome's **More** menu (three dots), then **Add to Home screen**, then **Install** **(?)**.
+4. Check that **Phone gate** is now among your apps, with a white lock on blue.
+
+**From now on, open this page only with that icon, or with a bookmark you made yourself. Never from a link, not even one from Claude.** If a message says "alerts failed, set up again here", do not tap it. A copy of the page could steal the secret, and then someone else could approve for you.
+
+### Set it up
+
+1. Tap the **Phone gate** icon.
 2. Paste `OWNER_CREDENTIAL` into the field. If Chrome offers to save the password, say no.
-3. Tap **Send a test alert**. When Chrome asks, allow notifications.
-4. The page shows **Push host** and tells you to turn the screen off. Do it at once, and put the phone down. The 20 seconds start when the gate gets the request, just before the page tells you this, and not at your tap. The gate then sends the alert, even if Chrome closes the page.
-5. Wait, and note the time when the phone lights up or makes a sound. It should show **Test alert**.
-6. Go back to the page. It says whether the push service accepted the alert, with a status number and the time. The difference between the two times is how long the alert took. If the page is gone, open it as in step 1, paste the secret, and tap **Show the last result**. The gate keeps the result for about 10 minutes.
+3. Tap **Set up this phone**. If Chrome asks about notifications, tap **Allow**.
+4. Wait for **This phone is set up**. An alert called **A phone was set up for your gate** should show on the phone. The page then says **The test alert arrived on this phone**.
+5. Read the list at the bottom, newest first. The top one should say **ACTIVE**, with the time of just now.
 
-### Two more tests
+If the page says **It replaced the setup of** some time, that earlier setup no longer works. That is right if you made it. **If the list has a setup you did not make, or if the alert "A phone was set up for your gate" ever comes when you did nothing, someone else has your secret.** Go to [If OWNER_CREDENTIAL leaks](#if-owner_credential-leaks) at once.
 
-Repeat steps 1 to 6 each time. Sending a new alert cancels one that has not arrived yet, so if one is late, wait up to an hour first.
+To look at the list later, open the page, paste the secret, and tap **Only show the setups**. That changes nothing.
 
-- **On mobile data:** turn Wi-Fi off.
-- **With battery saver on:** turn on **Battery saver** in Android's settings **(?)**. Unplug the phone, because charging can turn it off **(?)**.
+Set the phone up again when you get a new phone, clear Chrome's data, or change `OWNER_CREDENTIAL` or `WEBHOOK_SECRET`. Only the newest setup works.
 
-Turn both back to normal afterwards.
+### If something else shows
 
-### Write down what happened
-
-For each of the three, tell Claude: did it arrive, how many seconds did it take, which push host did the page show, and what else did the page say? Claude can write it in `docs/TASKS.md` in a pull request. Never include the secret.
-
-| What you see | What it means |
+| What you see | What to do |
 |---|---|
-| `accepted the alert`, and it arrived | It works |
-| `accepted the alert`, but nothing arrived | Google took it, but the phone did not show it. Check that Android allows notifications for Chrome **(?)**, and try once more. If it still fails, that is the result |
-| `refused the alert`, with a status | Google said no. Tell Claude the number |
-| `the gate does not send to this push host` | Chrome uses a host that the gate does not know. Tell Claude the name after **Push host** |
-| `No answer from fcm.googleapis.com` | Google did not answer within 10 seconds. The alert may still arrive, so wait a few minutes. If nothing comes, send it again. If this repeats, tell Claude |
-| `Notifications are not allowed for this page` | Chrome did not get your permission, so nothing was sent. On the page, tap Chrome's **More** menu (three dots), then **Site controls** (**Page info** in some versions), then **Permissions**, and allow **Notifications** **(?)** ([Chrome Help](https://support.google.com/chrome/answer/3220216?co=GENIE.Platform%3DAndroid), checked 2026-12-26 through a search summary only). Then try again |
-| `an alert is already on its way` | An alert is still waiting to go out, so the gate did not send a second one. Tap **Show the last result** to follow the first |
-| `The gate refused: not found (status 404)`, although the page opens | Part of the gate still runs with the settings from before you added the secret. Wait five minutes and try again |
-| `The secret is empty, or has a character that no secret has` | Nothing was sent. Copy the secret from your password manager again. It has only letters and digits |
+| `accepted the test alert`, but nothing arrived after a minute | Google took it, but the phone did not show it. Check that Android allows notifications for Chrome and for **Phone gate** **(?)**, then set it up again. If it repeats, tell Claude |
+| `refused the test alert`, with a status | Google said no. Set it up again. If it repeats, tell Claude the number |
+| `No answer from fcm.googleapis.com` | Google did not answer the gate in time. The alert may still arrive. If not, set it up again |
+| `Chrome could not register this phone with Google` | Your phone cannot reach Google, perhaps because of the Wi-Fi or a VPN. Try mobile data. Until a setup succeeds, this phone may get no alerts through Chrome |
+| `The gate did not answer within 30 seconds` | Check the connection. Then tap **Only show the setups**, to see whether the setup was saved |
+| `the gate does not send to this push host` | Chrome uses a host that the gate does not know, so nothing was saved. Tell Claude the name after **Push host** |
+| `Notifications are not allowed for this page` | Nothing was saved. Hold your finger on the **Phone gate** icon, then tap **App info**, then **Notifications**, and allow them **(?)**. If that does not help, or you see no such choice, open the page in Chrome itself, with a bookmark you made yourself. There, tap Chrome's **More** menu, then **Site controls** (**Page info** in some versions), then **Permissions**, and allow **Notifications** **(?)** ([Chrome Help](https://support.google.com/chrome/answer/3220216?co=GENIE.Platform%3DAndroid), checked 2026-12-26 through a search summary only). Then try again |
+| `The secret is empty, or has a character that no secret has` | Nothing was sent. Copy the secret from your password manager again |
 | `missing or wrong credential` | Paste the secret again |
 | `too many refused requests` | The secret is wrong, and too many wrong ones were tried today. The right one still works |
-| `The gate has no result` | More than 10 minutes have passed, or the gate restarted. If no alert came, send it again |
+| `not found (status 404)`, although the page opens | Part of the gate still runs with the settings from before you added the secret. Wait five minutes and try again |
+| `unknown decision (status 400)` | Part of the gate still runs the version from before this page. Nothing was saved. This can last five minutes after a deploy. Wait until `<your address>/health` says `ok`, then try again |
 
-If none of the three arrive, stop here. Claude then plans another way (ADR 0009).
+Never include the secret when you tell Claude what you saw.
 
-If someone else may have seen `OWNER_CREDENTIAL`, make a new one and replace it in Cloudflare.
+## If OWNER_CREDENTIAL leaks
+
+Do this if someone else may have seen the secret, or if there is a setup you did not make. All of it works from a phone.
+
+1. **Stop the gate**, as in [Stopping the gate at once](#stopping-the-gate-at-once). Nothing can be approved or run while it is stopped.
+2. In your password manager, make a new `OWNER_CREDENTIAL` **and** a new `WEBHOOK_SECRET`, as in Part 1. In Cloudflare, replace the old `OWNER_CREDENTIAL` now. Do not add `WEBHOOK_SECRET` yet, because that starts the gate.
+3. **Wait 24 hours.** An approval that the thief already gave cannot be taken back, and can last that long.
+4. Start the gate again: add the new `WEBHOOK_SECRET`, turn `workers.dev` back on, and connect the build again as in Part 3. Check that preview builds are still off. Then do Part 6, steps 1 to 3.
+5. Open the page **with your own icon**, and set up this phone again. The old setups stay in the list, but only yours, at the top, should say **ACTIVE**.
+6. **Never go back to a version from before the change.** The old secrets come back with it.
+
+If you may have typed the secret on a copy of the page, also delete the link or message that took you there.
 
 ## If the health check fails
 
@@ -234,7 +248,7 @@ Do not go back to a version from before you replaced a leaked secret, because th
 2. **Settings > Variables and Secrets**: delete `WEBHOOK_SECRET`, then select **Deploy**. The gate now refuses everything.
 3. **Settings > Domains & Routes**: turn off `workers.dev`.
 
-This deletes no data. Before you start it again after a leak, make new secrets.
+This deletes no data. Before you start it again after a leak, make new secrets. For `OWNER_CREDENTIAL`, follow [its own steps](#if-owner_credential-leaks).
 
 ## What we could not confirm
 
@@ -248,7 +262,7 @@ This deletes no data. Before you start it again after a leak, make new secrets.
 - That the live database refuses the attacks. Part 6 finds out.
 - That GitHub's phone app sends a push for an issue opened by a workflow. Part 4 finds out.
 - That Cloudflare lets through ntfy's buttons and Claude's connector.
-- That an alert through Chrome reaches the phone, and which push host Chrome uses. Part 9 finds out.
-- The names in Chrome's menu for allowing a page's notifications again.
-- The names of Android's battery saver and notification settings, and whether charging turns battery saver off. They differ between phones.
+- That alerts through Chrome arrive on mobile data or with battery saver on. One test alert arrived on the owner's phone on 2026-12-26, but these two were not tried.
+- The names in Chrome's menu for installing the page ([Chrome's developer blog](https://developer.chrome.com/blog/how_chrome_helps_users_install_the_apps_they_value) says **More > Add to Home screen > Install app**, checked 2026-12-26 through a search summary only), and for allowing a page's notifications again. Also, whether the installed page has that menu. We found no official page that says so, or that names the way through the icon (searched 2026-12-26).
+- The names of Android's notification settings. They differ between phones.
 - Which connector form Claude shows you.

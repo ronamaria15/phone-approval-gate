@@ -135,7 +135,7 @@ test("the Worker refuses everything when a secret is missing, weak, or shared", 
       const bad = start(t, "test", bindings, dir);
       assert.equal(await bad.press(url), 503);
       assert.equal(await bad.press("https://gate.example/"), 503);
-      assert.equal(await bad.press("https://gate.example/trial", "GET"), 503);
+      assert.equal(await bad.press("https://gate.example/setup", "GET"), 503);
       const health = await bad.mf.dispatchFetch("https://gate.example/health");
       assert.equal((await health.json() as { status: string }).status, "not configured");
       for (const [path, credential] of [["/mcp", bindings.REQUEST_CREDENTIAL], ["/spend", bindings.SPEND_CREDENTIAL]]) {

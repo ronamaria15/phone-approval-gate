@@ -1,6 +1,7 @@
 import { ApprovalStore, type ApprovalRequest } from "./approvals.js";
 import type { GateDatabase } from "./database.js";
 import { openDurableDatabase, type DurableStorage } from "./durable-db.js";
+import { PhoneSetups } from "./phone-setups.js";
 
 // Attacks a database that has the gate's own tables and rules, to show that
 // they also hold on Cloudflare's live service (ADR 0008). Every attack is
@@ -64,6 +65,19 @@ export const ATTACKS: Attack[] = [
   { name: "replace a refusal count", refusal: /only go up/,
     run: ({ db }) => db.all(`INSERT OR REPLACE INTO refusals (day, place, reason, count, first_at, last_at)
       SELECT day, place, reason, 1, first_at, last_at FROM refusals WHERE reason = 'wrong_credential'`) },
+  { name: "change a phone setup", refusal: /only added to/,
+    run: ({ db }) => db.all("UPDATE phone_setups SET endpoint = 'elsewhere' WHERE number = 2") },
+  { name: "delete the newest phone setup, so the one before it counts again", refusal: /only added to/,
+    run: ({ db }) => db.all("DELETE FROM phone_setups WHERE number = 2") },
+  { name: "replace a phone setup", refusal: /only added to/,
+    run: ({ db }) => db.all(`INSERT OR REPLACE INTO phone_setups (number, id, endpoint, p256dh, auth, seal, created_at)
+      SELECT number, id, 'elsewhere', p256dh, auth, seal, created_at FROM phone_setups WHERE number = 2`) },
+  { name: "change the push key", refusal: /made once/,
+    run: ({ db }) => db.all("UPDATE push_key SET private_key = 'other'") },
+  { name: "delete the push key", refusal: /made once/,
+    run: ({ db }) => db.all("DELETE FROM push_key") },
+  { name: "replace the push key", refusal: /made once/,
+    run: ({ db }) => db.all("INSERT OR REPLACE INTO push_key (rowid, public_key, private_key, created_at) SELECT rowid, 'other', 'other', 1 FROM push_key") },
   { name: "save a decision without its log entry", refusal: /stopped before the log entry/,
     run: ({ db, waiting }) => db.transaction(() => {
       db.all("UPDATE requests SET status = 'approved' WHERE id = ?", waiting.id);
@@ -78,6 +92,8 @@ function stored(db: GateDatabase, lastEvent: number): string {
     db.all("SELECT * FROM requests ORDER BY id"),
     db.all("SELECT * FROM events WHERE seq <= ? ORDER BY seq", lastEvent),
     db.all("SELECT * FROM refusals WHERE reason = 'wrong_credential'"),
+    db.all("SELECT * FROM phone_setups ORDER BY number"),
+    db.all("SELECT * FROM push_key"),
   ]);
 }
 
@@ -90,6 +106,10 @@ export function runAttacks(db: GateDatabase): { name: string; refused: boolean }
   store.decide(denied.id, "denied", OWNER);
   store.consume(used.id, used.hash);
   for (let i = 0; i < 2; i++) store.countRefusal("spend", "wrong_credential");
+  // Two made-up phones and a made-up key. None of these values is a secret.
+  const setups = new PhoneSetups(db, { webhookSecret: "attack check", ownerCredential: "attack check" });
+  for (const name of ["first", "second"]) setups.add({ endpoint: name, p256dh: name, auth: name });
+  setups.savePushKey({ publicKey: "public", privateKey: "private" });
   const target = { db, store, used, approved, denied, waiting };
   const [{ last }] = db.all<{ last: number }>("SELECT MAX(seq) AS last FROM events");
 

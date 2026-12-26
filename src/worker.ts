@@ -6,8 +6,9 @@ import { readConfig, type WorkerSettings } from "./config.js";
 import { openDurableDatabase, type DurableStorage } from "./durable-db.js";
 import { createMcpServer } from "./mcp.js";
 import { NtfyNotifier } from "./notify.js";
-import { TRIAL_TIMES, TrialAlert, isTrialPath, trialResponse } from "./trial.js";
-import { TRIAL_FILES } from "./trial-page.js";
+import { PhoneSetups } from "./phone-setups.js";
+import { handleSetup, isSetupPath, pageResponse } from "./setup.js";
+import { SETUP_FILES } from "./setup-page.js";
 import { handleDecision } from "./webhook.js";
 
 export { AttackCheck } from "./attack-check.js"; // Cloudflare needs both classes here
@@ -67,7 +68,7 @@ const refused = (status: number, reason: string) => Response.json({ result: "ref
 
 // Which of the gate's doors an address belongs to. The refusals are counted by it.
 const placeOf = (pathname: string) =>
-  pathname === "/mcp" ? "mcp" : pathname === "/spend" ? "spend" : isTrialPath(pathname) ? "trial" : "decide";
+  pathname === "/mcp" ? "mcp" : pathname === "/spend" ? "spend" : isSetupPath(pathname) ? "setup" : "decide";
 
 const commitOf = (env: Env) => env.GATE_COMMIT || "unknown";
 
@@ -78,16 +79,17 @@ export class Gate {
   private config: ReturnType<typeof readConfig>;
   private ownerId: string;
   private commit: string;
-  private trialAlert: TrialAlert;
-  protected trialTimes = TRIAL_TIMES; // the tests use shorter ones
+  private setups: PhoneSetups;
+  protected pushLimitMs = 10_000; // for the push service's answer. The tests use less
 
-  constructor(state: { storage: DurableStorage; waitUntil(work: Promise<unknown>): void }, env: Env) {
+  constructor(private state: { storage: DurableStorage; waitUntil(work: Promise<unknown>): void }, env: Env) {
     // The Worker checks this too. The object must not rely on its caller.
     this.config = readConfig(env);
     this.ownerId = env.OWNER_ID ?? "owner";
     this.commit = commitOf(env);
-    this.store = new ApprovalStore(openDurableDatabase(state.storage, this.ownerId, env.OWNER_NAME ?? "Owner"));
-    this.trialAlert = new TrialAlert((work) => state.waitUntil(work));
+    const db = openDurableDatabase(state.storage, this.ownerId, env.OWNER_NAME ?? "Owner");
+    this.store = new ApprovalStore(db);
+    this.setups = new PhoneSetups(db, this.config);
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -96,10 +98,10 @@ export class Gate {
     if (pathname === "/health") return new Response(this.commit);
     const { webhookSecret, requestCredential, spendCredential, ownerCredential } = this.config;
     const place = placeOf(pathname);
-    if (place === "trial" && ownerCredential === undefined) return new Response("not found", { status: 404 });
+    if (place === "setup" && ownerCredential === undefined) return new Response("not found", { status: 404 });
     if (protocol !== "https:") return this.refuseInsecure(request, place);
     if (place !== "decide") {
-      const no = this.refuseCaller(request, place, { mcp: requestCredential, spend: spendCredential, trial: ownerCredential! }[place]);
+      const no = this.refuseCaller(request, place, { mcp: requestCredential, spend: spendCredential, setup: ownerCredential! }[place]);
       if (no) return no;
       const body = await readBody(request);
       if ("problem" in body) {
@@ -110,13 +112,16 @@ export class Gate {
       }
       if (place === "mcp") return this.mcp(request, body.text);
       if (place === "spend") return this.spend(body.text);
-      if (pathname === "/trial/result") return this.trialAlert.last();
-      if (pathname === "/trial/send") {
-        return this.trialAlert.send(body.text, this.trialTimes, (reason) => this.store.countRefusal(place, reason));
-      }
-      return new Response("not found", { status: 404 });
+      return handleSetup(pathname, body.text, {
+        setups: this.setups,
+        from: this.config.ntfy.publicBaseUrl,
+        limitMs: this.pushLimitMs,
+        keepRunning: (work) => this.state.waitUntil(work),
+        refuse: (reason) => this.store.countRefusal(place, reason),
+      });
     }
-    const { status, message } = handleDecision(this.store, webhookSecret, searchParams, this.ownerId);
+    const { status, message } = handleDecision(this.store, webhookSecret, searchParams, this.ownerId,
+      (id) => this.setups.active()?.id === id);
     // 400 and 403 mean there was no valid signature. Anyone who has one is
     // always told what happened.
     return status === 400 || status === 403 ? this.refuseStranger("decide", message, status) : new Response(message, { status });
@@ -248,19 +253,19 @@ function configOf(env: Env): ReturnType<typeof readConfig> | null {
   }
 }
 
-// The trial page (ADR 0010). Its files hold nothing secret, so anyone may read
+// The setup page (ADR 0011). Its files hold nothing secret, so anyone may read
 // them. Everything else, and anything without HTTPS, goes to the object, which
 // checks the credential and counts refusals.
-async function trial(request: Request, env: Env): Promise<Response> {
+async function setup(request: Request, env: Env): Promise<Response> {
   const { protocol, pathname } = new URL(request.url);
-  const file = TRIAL_FILES[pathname];
+  const file = SETUP_FILES[pathname];
   if (file && protocol === "https:") {
     return request.method === "GET"
-      ? trialResponse(file.text, { headers: { "Content-Type": file.type } })
-      : trialResponse("not found", { status: 404 });
+      ? pageResponse(file.body, { headers: { "Content-Type": file.type } })
+      : pageResponse("not found", { status: 404 });
   }
   const answer = await env.GATE.get(env.GATE.idFromName("gate")).fetch(request);
-  return trialResponse(answer.body, answer);
+  return pageResponse(answer.body, answer);
 }
 
 // The Worker: what the internet reaches. It passes on the known addresses, and
@@ -275,7 +280,7 @@ export default {
 
     const config = configOf(env);
     if (!config) return new Response("gate is not configured", { status: 503 });
-    if (isTrialPath(pathname) && config.ownerCredential !== undefined) return trial(request, env);
+    if (isSetupPath(pathname) && config.ownerCredential !== undefined) return setup(request, env);
     if (!PATHS.includes(pathname) || (pathname === "/decide" && request.method !== "POST")) {
       return new Response("not found", { status: 404 });
     }
