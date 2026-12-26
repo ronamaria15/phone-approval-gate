@@ -33,16 +33,28 @@ test("npm run deploy deploys nothing when a test fails, and names the commit whe
   mkdirSync(bin, { recursive: true });
   writeFileSync(join(bin, "wrangler"), '#!/bin/sh\necho "$@" > deployed.txt\n');
   chmodSync(join(bin, "wrangler"), 0o755);
+  // The npm that runs these tests. On Cloudflare's build machine, the npm on the
+  // search path did not start in this test's empty home folder.
+  const npm = process.env.npm_execpath;
+  if (npm) {
+    writeFileSync(join(bin, "npm"), `#!/bin/sh\nexec "${process.execPath}" "${npm}" "$@"\n`);
+    chmodSync(join(bin, "npm"), 0o755);
+  }
   const deployed = join(dir, "deployed.txt");
   const deploy = (testCommand: string, commit = COMMIT) => {
     writeFileSync(join(dir, "package.json"), JSON.stringify({ scripts: { deploy: scripts.deploy, test: testCommand } }));
-    return run("npm", ["run", "deploy"], dir, dir, { WORKERS_CI_COMMIT_SHA: commit }).status;
+    return run("npm", ["run", "deploy"], dir, dir, { PATH: `${bin}:${process.env.PATH}`, WORKERS_CI_COMMIT_SHA: commit });
   };
 
-  assert.notEqual(deploy("exit 1"), 0);
-  assert.notEqual(deploy("exit 0", ""), 0); // a version must know its commit
+  // Check the reason too, or an npm that never started would look like a stop.
+  const failed = deploy("exit 7");
+  assert.equal(failed.status, 7, failed.output);
+  const unnamed = deploy("exit 0", ""); // a version must know its commit
+  assert.notEqual(unnamed.status, 0);
+  assert.match(unnamed.output, /WORKERS_CI_COMMIT_SHA: is missing/);
   assert.equal(existsSync(deployed), false);
-  assert.equal(deploy("exit 0"), 0);
+  const passed = deploy("exit 0");
+  assert.equal(passed.status, 0, passed.output);
   assert.equal(readFileSync(deployed, "utf8"), `deploy --var GATE_COMMIT:${COMMIT}\n`);
 });
 
