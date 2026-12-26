@@ -24,7 +24,7 @@ Work from top to bottom, one task per PR. **Owner** marks steps only the owner c
 - [x] **2.3 Let remote agents and executors use the gate over HTTPS.**
   - Done when: a remote caller can request, check, and spend an approval. Requesting and spending use separate credentials, and neither can approve. Two simultaneous attempts to spend one approval give exactly one success. Missing or wrong credentials are refused and logged.
   - Needs: 2.2a
-- [ ] **2.4 Limit abuse of the public address.**
+- [x] **2.4 Limit abuse of the public address.**
   - Done when: repeated bad requests are rate limited, oversized requests are refused, and tests cover both.
   - Needs: 2.3
 - [ ] **2.5 Deploy automatically when `main` changes.**

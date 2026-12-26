@@ -36,3 +36,10 @@ export const VERSION_3 = `
     SELECT RAISE(ABORT, 'refusal counts cannot be deleted');
   END;
 `;
+
+// ADR 0007: finds what was already refused for one request, without reading
+// the rest of the log. Checks are not in it, so they cost nothing extra.
+export const VERSION_4 = `
+  CREATE INDEX events_refused ON events (request_id, event, detail_json, at)
+  WHERE event IN ('refused', 'rejected');
+`;

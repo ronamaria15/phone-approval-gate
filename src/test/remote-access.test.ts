@@ -37,7 +37,7 @@ function start(t: TestContext, outbound?: Options["outbound"]) {
     return { status: res.status, text, json: () => JSON.parse(text) };
   };
   return {
-    mf, phone, post, replies, logs,
+    mf, callObject, phone, post, replies, logs,
     // The official MCP client, connected the way a Claude custom connector is:
     // an address and one fixed header.
     agent: async (credential = REQUEST_CREDENTIAL) => {
@@ -340,4 +340,140 @@ test("an error that quotes a secret is not repeated in the log or the reply", as
   seen.push(JSON.stringify(await client.callTool({ name: "request_approval", arguments: action })));
   assert.match(seen[0], /notification failed .*TypeError/);
   leaksNothing(seen);
+});
+
+// Limits (ADR 0007).
+
+const mcpHeaders = { ...bearer(REQUEST_CREDENTIAL), "Content-Type": "application/json", Accept: "application/json, text/event-stream" };
+const ask = (id: number, args: object = action) => ({ jsonrpc: "2.0", id, method: "tools/call", params: { name: "request_approval", arguments: args } });
+
+test("a stranger's flood is rate limited, and the real agent, owner, and executor still get through", async (t) => {
+  const { post, press, agent, phone, spend, sql } = start(t);
+  const flood = async (path: string, headers: Record<string, string>) => {
+    const statuses: number[] = [];
+    for (let i = 0; i < 15; i++) {
+      statuses.push(...await Promise.all(Array.from({ length: 20 }, async () => (await post(path, headers)).status)));
+    }
+    return statuses;
+  };
+  const forged = "/decide?request=stranger&decision=approved&expires=1&sig=00";
+  for (const [path, headers, first] of [["/mcp", bearer("x".repeat(32)), 401], ["/spend", {}, 401], [forged, {}, 403]] as const) {
+    assert.deepEqual(await flood(path, headers), [...Array(100).fill(first), ...Array(200).fill(429)], path);
+  }
+  // Every reason gets the same answer now, so it says nothing about a guess.
+  for (const headers of [{}, bearer("y".repeat(32)), bearer(SPEND_CREDENTIAL)]) assert.equal((await post("/mcp", headers)).status, 429);
+  assert.equal((await post("/decide?decision=maybe", {})).status, 429);
+
+  // MCP clients try a GET when they connect, and need this exact answer to it.
+  assert.equal((await post("/mcp", bearer(REQUEST_CREDENTIAL), undefined, "GET")).status, 405);
+  const { call } = await agent();
+  const asked = await call("request_approval", action);
+  assert.equal(await press(phone.links.Approve), 200);
+  assert.equal(await press(phone.links.Approve), 409); // the owner is told the truth
+  assert.deepEqual(await call("check_approval", { request_id: asked.request_id, hash: asked.hash }), { result: "approved" });
+  assert.equal((await spend({ id: asked.request_id, hash: asked.hash })).status, 200);
+
+  // The flood is in the log: 100 attempts one by one, and the other 200 as blocks.
+  const logged = await sql("SELECT reason, count FROM refusals WHERE place = 'spend' ORDER BY reason");
+  assert.deepEqual(logged, [{ reason: "missing_credential", count: 100 }, { reason: "missing_credential_x100", count: 2 }]);
+  assert.ok(!JSON.stringify([await sql("SELECT * FROM refusals"), await sql("SELECT * FROM events")]).includes("stranger"));
+});
+
+test("many calls in one HTTP request cannot get around the limit on questions", async (t) => {
+  let pushes = 0;
+  const { post, sql } = start(t, async () => { pushes++; return new Response("ok"); });
+  const res = await post("/mcp", mcpHeaders, Array.from({ length: 30 }, (_, id) => ask(id)));
+  assert.equal(res.status, 200);
+  const answers = res.json() as { result: { isError?: boolean } }[];
+  assert.deepEqual([answers.length, answers.filter((a) => a.result.isError).length], [30, 25]);
+  assert.equal(pushes, 5);
+  assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM requests"), [{ n: 5 }]);
+  assert.deepEqual(await sql(REFUSALS), [{ place: "mcp", reason: "too_many_requests", count: 25 }]);
+});
+
+// Sends a body in pieces with no Content-Length, and does not end it until the
+// test is over. Without that end, the test process could keep sending forever.
+function endless(t: TestContext) {
+  let sent = 0;
+  let over = false;
+  t.after(() => { over = true; });
+  const body = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      await new Promise((resolve) => setTimeout(resolve, 1));
+      if (over) return controller.close();
+      sent += 4096;
+      controller.enqueue(new Uint8Array(4096).fill(32));
+    },
+  });
+  return { body, sent: () => sent };
+}
+
+test("an oversized request is refused without reading it all, whatever length it claims", { timeout: 60_000 }, async (t) => {
+  const { mf, create, press, post, spend, sql } = start(t);
+  const request = await create();
+  await press(approveLink(request));
+  // Valid requests, padded past the limit. Nothing in them may take effect.
+  const pad = " ".repeat(32 * 1024);
+  for (const [path, headers, body] of [
+    ["/spend", bearer(SPEND_CREDENTIAL), { request_id: request.id, hash: request.hash }],
+    ["/mcp", mcpHeaders, ask(1)],
+  ] as const) {
+    assert.equal((await post(path, headers, JSON.stringify(body) + pad)).status, 413, path);
+    // An endless body gets an answer, so the gate did not wait for the end.
+    const { body: stream, sent } = endless(t);
+    const res = await mf.dispatchFetch(`${GATE}${path}`, { method: "POST", headers, body: stream as never, duplex: "half" });
+    assert.equal(res.status, 413, path);
+    assert.ok(sent() < 5_000_000, `${sent()} bytes`);
+  }
+  // A stranger's body is not read at all.
+  const stranger = await mf.dispatchFetch(`${GATE}/mcp`, { method: "POST", body: endless(t).body as never, duplex: "half" });
+  assert.equal(stranger.status, 401);
+
+  assert.deepEqual(await sql(REFUSALS), [
+    { place: "mcp", reason: "missing_credential", count: 1 },
+    { place: "mcp", reason: "too_large", count: 2 },
+    { place: "spend", reason: "too_large", count: 2 },
+  ]);
+  assert.deepEqual(await sql("SELECT COUNT(*) AS n, MAX(consumed_at) AS spent FROM requests"), [{ n: 1, spent: null }]);
+  assert.equal((await spend(request)).status, 200);
+});
+
+test("the largest action the phone can show fits in the size limit, however it is written", async (t) => {
+  const { post, sql } = start(t);
+  const room = 1000 - 'Type: ""\nTarget: ""\nParams: {"p":""}'.length;
+  const args = { type: "t".repeat(300), target: "g".repeat(300), params: { p: "p".repeat(room - 600) }, summary: "s".repeat(200), idempotency_key: "k".repeat(128) };
+  // Every character as an escape, which is the longest way to write it.
+  const longest = JSON.stringify(ask(1, args)).replace(/([tgpsk])\1{99,}/g, (run) => [...run].map((c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`).join(""));
+  assert.ok(longest.length > 7_500, String(longest.length));
+  const res = await post("/mcp", mcpHeaders, longest);
+  assert.equal(res.json().result.isError, undefined, res.text);
+  assert.deepEqual(await sql("SELECT LENGTH(summary) AS n FROM requests"), [{ n: 200 }]);
+});
+
+test("a body that breaks off is refused and counted", async (t) => {
+  const { callObject, sql } = start(t);
+  for (const [path, credential] of [["/mcp", REQUEST_CREDENTIAL], ["/spend", SPEND_CREDENTIAL]]) {
+    const res = await callObject("/test/broken-body", JSON.stringify({ path, credential }));
+    assert.deepEqual([res.status, await res.text()], [400, "could not read the request"], path);
+  }
+  assert.deepEqual(await sql(REFUSALS), [
+    { place: "mcp", reason: "unreadable", count: 1 },
+    { place: "spend", reason: "unreadable", count: 1 },
+  ]);
+});
+
+test("a malformed spend or an insecure decision that names a real request is logged on it", async (t) => {
+  const { create, mf, post, spend, sql } = start(t);
+  const request = await create();
+  for (let i = 0; i < 3; i++) {
+    assert.equal((await spend(request, SPEND_CREDENTIAL, { command_only: "yes" })).status, 400);
+    assert.equal((await mf.dispatchFetch(approveLink(request).replace("https:", "http:"), { method: "POST" })).status, 403);
+  }
+  // Without a real request there is nothing to name, and nothing breaks.
+  assert.equal((await post("/spend", bearer(SPEND_CREDENTIAL), { request_id: "nope" })).status, 400);
+  assert.equal((await mf.dispatchFetch("http://gate.example/decide?request=nope", { method: "POST" })).status, 403);
+  assert.deepEqual(await sql("SELECT request_id, event, detail_json FROM events WHERE event <> 'requested' ORDER BY seq"), [
+    { request_id: request.id, event: "refused", detail_json: '{"reason":"bad_request","covers_rest_of_day":true}' },
+    { request_id: request.id, event: "rejected", detail_json: '{"reason":"not_https","covers_rest_of_day":true}' },
+  ]);
 });

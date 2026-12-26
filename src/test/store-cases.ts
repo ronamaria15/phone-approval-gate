@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { hashAction, type Action, type ApprovalStore } from "../approvals.js";
+import { ApprovalStore, hashAction, type Action } from "../approvals.js";
 import type { GateDatabase } from "../database.js";
 import { signDecision } from "../sign.js";
 import { handleDecision } from "../webhook.js";
@@ -402,4 +402,174 @@ test("a refusal count can only go up by one, even with direct SQL", (fresh) => {
   clock.advance(-10);
   store.countRefusal("spend", "wrong_credential");
   assert.equal(db.all<{ count: number }>("SELECT count FROM refusals")[0].count, 3);
+});
+
+// Limits (ADR 0007).
+
+const HOUR = 60 * 60_000;
+const refusals = (db: GateDatabase) => Object.fromEntries(
+  db.all<{ name: string; count: number }>("SELECT place || ' ' || reason AS name, count FROM refusals").map((r) => [r.name, r.count]));
+
+test("an agent cannot flood the phone: 5 new requests an hour and 20 a day", (fresh) => {
+  const { store, db, clock } = fresh();
+  const first = store.createWithKey(action, 48 * HOUR, "attempt-0007-uuid").request;
+  for (let i = 0; i < 4; i++) store.create(action, HOUR);
+  assert.throws(() => store.create(action, HOUR), /too many/);
+  assert.throws(() => store.createWithKey(action, HOUR, "attempt-0008-uuid"), /too many/);
+  // The limit covers new questions only. A retry, an answer, and a spend work.
+  assert.equal(store.createWithKey(action, HOUR, "attempt-0007-uuid").reused, true);
+  assert.equal(store.decide(first.id, "approved", OWNER), true);
+  assert.deepEqual(store.consume(first.id, first.hash), { result: "consumed" });
+
+  for (let hour = 1; hour < 4; hour++) {
+    clock.advance(HOUR);
+    for (let i = 0; i < 5; i++) store.create(action, HOUR);
+  }
+  clock.advance(20 * HOUR);
+  assert.throws(() => store.create(action, HOUR), /too many/);
+  // The limit is in the database, so a restart does not reset it.
+  assert.throws(() => new ApprovalStore(db, clock.now).create(action, HOUR), /too many/);
+  assert.equal(db.all("SELECT id FROM requests").length, 20);
+  clock.advance(HOUR); // the first five are now a day old
+  store.create(action, HOUR);
+});
+
+test("a flood of refusals is logged in ever larger blocks, even across restarts", (fresh) => {
+  const { store, db, clock } = fresh();
+  const refuse = (times: number, by = store) => { for (let i = 0; i < times; i++) by.countRefusal("spend", "wrong_credential"); };
+  refuse(100);
+  assert.deepEqual(refusals(db), { "spend wrong_credential": 100 });
+  refuse(100); // one block covers them all
+  assert.deepEqual(refusals(db), { "spend wrong_credential": 100, "spend wrong_credential_x100": 1 });
+  refuse(1);
+  assert.equal(refusals(db)["spend wrong_credential_x100"], 2);
+  store.countRefusal("spend", "other_credential"); // no reason hides another
+  assert.equal(refusals(db)["spend other_credential"], 1);
+
+  // The attack: let the gate go to sleep between attempts, so it forgets how
+  // full the block was. Each start opens a new block, and the blocks grow.
+  for (let i = 0; i < 150; i++) refuse(1, new ApprovalStore(db, clock.now));
+  assert.deepEqual(refusals(db), {
+    "spend other_credential": 1, "spend wrong_credential": 100, "spend wrong_credential_x100": 100, "spend wrong_credential_x10000": 52,
+  });
+  clock.advance(24 * HOUR);
+  refuse(1);
+  assert.equal(db.all("SELECT day FROM refusals WHERE reason = 'wrong_credential'").length, 2);
+});
+
+test("a block that was not saved covers nothing", (fresh) => {
+  const { store, db } = fresh();
+  for (let i = 0; i < 100; i++) store.countRefusal("spend", "not_found");
+  assert.throws(() => db.transaction(() => { store.countRefusal("spend", "not_found"); throw new Error("undo"); }), /undo/);
+  assert.deepEqual(refusals(db), { "spend not_found": 100 });
+  store.countRefusal("spend", "not_found");
+  assert.equal(refusals(db)["spend not_found_x100"], 1);
+});
+
+test("forged decisions cannot fill the audit log or block the real one", (fresh) => {
+  const { store, db } = fresh();
+  const req = store.create(action, 60_000);
+  const press = (key: string) => handleDecision(store, secret, linkParams(req.id, "approved", req.expiresAt, key), OWNER).status;
+  for (let i = 0; i < 250; i++) assert.equal(press("x".repeat(32)), 403);
+  // 100 one by one, then one that covers the rest of the day.
+  assert.equal(db.all("SELECT seq FROM events WHERE event = 'rejected'").length, 101);
+  assert.deepEqual(refusals(db), { "decide known_request_invalid_signature": 100, "decide known_request_invalid_signature_x100": 2 });
+  assert.equal(press(secret), 200);
+  // Pressing again is a different reason, so the flood does not hide it.
+  assert.equal(press(secret), 409);
+  assert.equal(db.all(`SELECT seq FROM events WHERE detail_json = '{"reason":"already approved"}'`).length, 1);
+});
+
+test("refused spends cannot fill the audit log or block a good one", (fresh) => {
+  const { store, db } = fresh();
+  const req = store.create(action, 60_000);
+  store.decide(req.id, "approved", OWNER);
+  for (let i = 0; i < 250; i++) assert.deepEqual(store.consume(req.id, "wrong"), { result: "refused", reason: "hash_mismatch" });
+  assert.equal(db.all("SELECT seq FROM events WHERE event = 'refused'").length, 101);
+  assert.equal(refusals(db)["spend known_request_hash_mismatch_x100"], 2);
+  assert.deepEqual(store.consume(req.id, req.hash), { result: "consumed" });
+});
+
+test("checking too often is refused, and does not block a request, a decision, or a spend", (fresh) => {
+  const { store, db, clock } = fresh();
+  const { request: req } = store.createWithKey(action, 48 * HOUR, "attempt-0009-uuid");
+  let checks = 0;
+  while (store.check(req.id, req.hash).result === "pending" && checks < 5000) checks++;
+  assert.equal(checks, 1199); // the request itself was the first event
+  assert.deepEqual(new ApprovalStore(db, clock.now).check(req.id, req.hash), { result: "rate_limited" });
+  assert.throws(() => store.createWithKey(action, HOUR, "attempt-0009-uuid"), /too many/);
+  // One more event says that checks and retries of this request were refused.
+  assert.equal(db.all("SELECT seq FROM events").length, 1201);
+  assert.equal(refusals(db)["mcp too_many_calls"], 2);
+
+  store.create(action, HOUR);
+  assert.equal(store.decide(req.id, "approved", OWNER), true);
+  // Even a real approval reads as "no" here. Nothing runs on it.
+  assert.deepEqual(store.check(req.id, req.hash), { result: "rate_limited" });
+  assert.deepEqual(store.consume(req.id, req.hash), { result: "consumed" });
+  clock.advance(HOUR);
+  assert.deepEqual(store.check(req.id, req.hash), { result: "approved" });
+});
+
+// A refusal of a real request always leaves an event that names it (rule 4).
+
+const refusedEvents = (db: GateDatabase, id: string) =>
+  db.all<{ detail_json: string }>("SELECT detail_json FROM events WHERE request_id = ? AND event IN ('refused', 'rejected') ORDER BY seq", id)
+    .map((r) => JSON.parse(r.detail_json));
+const rest = (reason: string) => ({ reason, covers_rest_of_day: true });
+
+test("a flood of refused spends on one request does not hide an attack on another", (fresh) => {
+  const { store, db, clock } = fresh();
+  const [a, b, c] = [1, 2, 3].map(() => store.create(action, 48 * HOUR));
+  for (const { id } of [a, b, c]) store.decide(id, "approved", OWNER);
+  for (const { id, hash } of [a, b]) store.consume(id, hash);
+  for (let i = 0; i < 300; i++) store.consume(a.id, a.hash); // replays
+  for (let i = 0; i < 300; i++) store.consume(a.id, "wrong");
+  assert.equal(refusedEvents(db, a.id).length, 202);
+
+  store.consume(b.id, b.hash);
+  store.consume(b.id, "wrong");
+  store.consume(c.id, "wrong");
+  assert.deepEqual(refusedEvents(db, b.id), [rest("already_consumed"), rest("hash_mismatch")]);
+  assert.deepEqual(refusedEvents(db, c.id), [rest("hash_mismatch")]);
+
+  // Repeats add nothing, even if the gate restarts before each one.
+  for (let i = 0; i < 200; i++) new ApprovalStore(db, clock.now).consume(b.id, "wrong");
+  assert.equal(refusedEvents(db, b.id).length, 2);
+  // What was logged on one day does not cover the next.
+  clock.advance(24 * HOUR);
+  for (let i = 0; i < 300; i++) store.consume(a.id, "wrong");
+  store.consume(b.id, "wrong");
+  assert.deepEqual(refusedEvents(db, b.id).slice(2), [rest("hash_mismatch")]);
+  assert.deepEqual(store.consume(c.id, c.hash), { result: "consumed" });
+});
+
+test("a flood of forged decisions on one request does not hide a forged one on another", (fresh) => {
+  const { store, db } = fresh();
+  const [a, b] = [1, 2].map(() => store.create(action, HOUR));
+  const press = (req: typeof a, key: string) => handleDecision(store, secret, linkParams(req.id, "approved", req.expiresAt, key), OWNER).status;
+  for (let i = 0; i < 300; i++) press(a, "x".repeat(32));
+  for (let i = 0; i < 50; i++) assert.equal(press(b, "x".repeat(32)), 403);
+  assert.deepEqual(refusedEvents(db, b.id), [rest("invalid signature")]);
+  assert.equal(press(b, secret), 200);
+});
+
+test("a check or retry that is refused for too many calls names its request", (fresh) => {
+  const { store, db } = fresh();
+  const a = store.create(action, 48 * HOUR);
+  const { request: b } = store.createWithKey(action, 48 * HOUR, "attempt-0010-uuid");
+  const { request: c } = store.createWithKey(action, 48 * HOUR, "attempt-0011-uuid");
+  while (store.check(a.id, a.hash).result !== "rate_limited");
+  for (let i = 0; i < 50; i++) assert.deepEqual(store.check(b.id, "wrong"), { result: "rate_limited" });
+  for (let i = 0; i < 50; i++) assert.throws(() => store.createWithKey(action, HOUR, "attempt-0011-uuid"), /too many/);
+  for (const { id } of [a, b, c]) assert.deepEqual(refusedEvents(db, id), [rest("too_many_calls")]);
+});
+
+test("a used idempotency key with a different action is logged on the request it names", (fresh) => {
+  const { store, db } = fresh();
+  const { request } = store.createWithKey(action, HOUR, "attempt-0012-uuid");
+  for (let i = 0; i < 50; i++) {
+    assert.throws(() => store.createWithKey({ ...action, target: "o/r#evil" }, HOUR, "attempt-0012-uuid"), /different action/);
+  }
+  assert.deepEqual(refusedEvents(db, request.id), [rest("different_action")]);
 });

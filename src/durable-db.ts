@@ -1,5 +1,5 @@
 import type { GateDatabase } from "./database.js";
-import { VERSION_3 } from "./migrations.js";
+import { VERSION_3, VERSION_4 } from "./migrations.js";
 
 // The part of Cloudflare's Durable Object storage that the gate uses.
 export interface DurableStorage {
@@ -81,6 +81,10 @@ export function openDurableDatabase(storage: DurableStorage, ownerId: string, ow
     if (version < 3) {
       storage.sql.exec(VERSION_3);
       db.all("UPDATE schema_version SET version = 3");
+    }
+    if (version < 4) {
+      storage.sql.exec(VERSION_4);
+      db.all("UPDATE schema_version SET version = 4");
     }
     db.all("INSERT OR IGNORE INTO users (id, display_name, created_at) VALUES (?, ?, ?)", ownerId, ownerName, Date.now());
   });

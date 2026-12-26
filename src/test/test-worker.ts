@@ -30,6 +30,15 @@ export class Gate extends DeployedGate {
         return new Response((err as Error).stack, { status: 500 });
       }
     }
+    if (pathname === "/test/broken-body") {
+      // The caller's connection breaks after the first piece of the body.
+      const { path, credential } = await request.json() as { path: string; credential: string };
+      const body = new ReadableStream({
+        start: (controller) => controller.enqueue(new TextEncoder().encode("{")),
+        pull: (controller) => controller.error(new Error("connection lost")),
+      }, { highWaterMark: 0 });
+      return super.fetch(new Request(`https://gate.example${path}`, { method: "POST", headers: { Authorization: `Bearer ${credential}` }, body }));
+    }
     return super.fetch(request);
   }
 }

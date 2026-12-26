@@ -1,6 +1,6 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import type { ApprovalStore } from "./approvals.js";
+import { LimitReached, type ApprovalStore } from "./approvals.js";
 import { MAX_SUMMARY_LENGTH } from "./command.js";
 import type { Notifier } from "./notify.js";
 
@@ -37,7 +37,7 @@ export function createMcpServer(store: ApprovalStore, notifier: Notifier | null,
           request = store.create(action, ttlMs);
         }
       } catch (err) {
-        store.countRefusal("mcp", "not_created");
+        store.countRefusal("mcp", err instanceof LimitReached ? err.reason : "not_created");
         return {
           isError: true,
           content: [{ type: "text", text: (err as Error).message }],
@@ -79,7 +79,7 @@ export function createMcpServer(store: ApprovalStore, notifier: Notifier | null,
     "check_approval",
     {
       description:
-        "Check whether a request was approved. Pass the hash from request_approval; a mismatch means the action changed and must be re-approved.",
+        "Check whether a request was approved. Pass the hash from request_approval; a mismatch means the action changed and must be re-approved. rate_limited means you check too often: wait, and do not run the action.",
       inputSchema: {
         request_id: z.string(),
         hash: z.string(),
