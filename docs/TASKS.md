@@ -32,8 +32,14 @@ Work from top to bottom, one task per PR. **Owner** marks steps only the owner c
   - Needs: 2.4
 - [ ] **2.5a Owner: connect Cloudflare to this repository.** Follow Parts 1 to 7 of [SETUP.md](SETUP.md): two-factor sign-in on, preview builds off, and `npm run deploy` as the deploy command. Add the secrets in Cloudflare's dashboard, never in chat, the repo, or a Claude environment.
   - Needs: 2.5
+- [ ] **2.5b Approve on a page that shows the whole action.** Follow ADR 0009. The page opens from a signed link.
+  - Done when: the page shows everything the executor would run, and Approve and Deny work once, before expiry. A forged, expired, or reused link is refused and logged. Hostile text in a request is shown as text and never runs. The view link alone cannot approve.
+  - Needs: 2.5
+- [ ] **2.5c Alert the owner's phone through Chrome.** Follow ADR 0009. Start with a trial that sends one harmless alert to the owner's phone, as its own PR. Build the rest only if it arrives.
+  - Done when: only `OWNER_CREDENTIAL` can set up a phone, one phone is active at a time, a replaced phone is told, and changing the secret disconnects it. The encryption passes the example in RFC 8291. The gate sends only to allowed push hosts. A failed alert is reported and never goes to ntfy instead. Old databases upgrade. SETUP.md has the owner's steps.
+  - Needs: 2.5b
 - [ ] **2.6 Owner: test on a real phone.** Follow Part 8 of [SETUP.md](SETUP.md). Approve one request, deny one, and let one expire. Check that the notification shows the real command.
-  - Needs: 2.5a, with the database attacks refused by the deployed Worker
+  - Needs: 2.5a, with the database attacks refused by the deployed Worker, and 2.5c
 
 ## Milestone 3: The first real gated action
 
