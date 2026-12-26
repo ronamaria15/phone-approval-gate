@@ -43,3 +43,52 @@ export const VERSION_4 = `
   CREATE INDEX events_refused ON events (request_id, event, detail_json, at)
   WHERE event IN ('refused', 'rejected');
 `;
+
+// ADR 0011: every phone the owner has set up, and the gate's own push key. Both
+// are only added to. The newest setup is the only one that can be active, and
+// "seal" shows that the gate made the row, with the secrets it has now.
+export const VERSION_5 = `
+  CREATE TABLE phone_setups (
+    number     INTEGER PRIMARY KEY,
+    id         TEXT NOT NULL UNIQUE,
+    endpoint   TEXT NOT NULL,
+    p256dh     TEXT NOT NULL,
+    auth       TEXT NOT NULL,
+    seal       TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  );
+  -- INSERT OR REPLACE swaps a row without firing the other two triggers. This
+  -- one allows only the next number, with an id that was never used.
+  CREATE TRIGGER phone_setups_only_added BEFORE INSERT ON phone_setups
+  WHEN NEW.number IS NOT 1 + (SELECT COALESCE(MAX(number), 0) FROM phone_setups)
+    OR EXISTS (SELECT 1 FROM phone_setups WHERE id = NEW.id)
+  BEGIN
+    SELECT RAISE(ABORT, 'phone setups are only added to');
+  END;
+  CREATE TRIGGER phone_setups_never_changed BEFORE UPDATE ON phone_setups
+  BEGIN
+    SELECT RAISE(ABORT, 'phone setups are only added to');
+  END;
+  CREATE TRIGGER phone_setups_never_deleted BEFORE DELETE ON phone_setups
+  BEGIN
+    SELECT RAISE(ABORT, 'phone setups are only added to');
+  END;
+  CREATE TABLE push_key (
+    public_key  TEXT NOT NULL,
+    private_key TEXT NOT NULL,
+    created_at  INTEGER NOT NULL
+  );
+  CREATE TRIGGER push_key_made_once BEFORE INSERT ON push_key
+  WHEN EXISTS (SELECT 1 FROM push_key)
+  BEGIN
+    SELECT RAISE(ABORT, 'the push key is made once');
+  END;
+  CREATE TRIGGER push_key_never_changed BEFORE UPDATE ON push_key
+  BEGIN
+    SELECT RAISE(ABORT, 'the push key is made once');
+  END;
+  CREATE TRIGGER push_key_never_deleted BEFORE DELETE ON push_key
+  BEGIN
+    SELECT RAISE(ABORT, 'the push key is made once');
+  END;
+`;

@@ -56,8 +56,8 @@ Ordered from what we'll build first to what we're aiming for.
 - **Phase 1, step 3 (done in code):** SQLite persistence, an append-only audit log, and a `users` table so every decision names its approver (ADR 0003).
 - **Phase 1, step 4 (done in code):** single-use approvals and an executor that runs an action only with a valid, unused approval (ADR 0004).
 - **Phase 2, hosting (in progress):** the same rules now also run on a Cloudflare Worker that stores requests and decisions in a Durable Object (ADR 0005). Remote agents can ask and check over HTTPS, and a remote executor can spend an approval (ADR 0006). Floods and oversized requests are limited (ADR 0007). Each merge deploys it once the tests pass, and a health check reports a bad deploy (ADR 0008). It is tested in Cloudflare's local simulator, and the owner has connected Cloudflare, following [docs/SETUP.md](docs/SETUP.md).
-- **Phase 2, alerts through Chrome (trial):** ntfy refused alerts from Cloudflare, so ADR 0009 plans to send them through Chrome. A trial page sends one fixed test alert (ADR 0010).
-- **Next:** the owner tries that alert on a real phone. If it arrives, real alerts through Chrome follow, then the first real gated action from a GitHub Action.
+- **Phase 2, alerts through Chrome (in progress):** ntfy refused alerts from Cloudflare, so ADR 0009 plans to send them through Chrome. A test alert reached the owner's phone. The owner can now set up one phone, at `/setup` (ADR 0011). ntfy still sends the real alerts.
+- **Next:** real alerts through Chrome, with Approve and Deny on the gate's own page. Then the first real gated action from a GitHub Action.
 
 ## Running a gated action
 
@@ -101,11 +101,11 @@ Without `NTFY_TOPIC`, approvals are still created, but no phone notification is 
 |---|---|---|
 | `POST /mcp` | The agent, with the tools `request_approval` and `check_approval` | `Authorization: Bearer <REQUEST_CREDENTIAL>` |
 | `POST /spend` | The executor, with `{"request_id": "...", "hash": "..."}`, and `"command_only": true` if it only runs commands | `Authorization: Bearer <SPEND_CREDENTIAL>` |
-| `POST /decide` | The phone's buttons | The signature in the link |
+| `POST /decide` | The phone's buttons | The signature in the link. One made for a phone setup also names it, as `setup`, and works only while that setup is active |
 | `GET /health` | The health check, or you in a browser | Nothing. It says whether the gate works, whether it was opened at its own `PUBLIC_BASE_URL`, and which commit is running |
 | `GET /attack-check` | The same | Nothing. It shows the result of fixed attacks on a separate test database |
-| `GET /trial`, `/trial.js`, `/trial-worker.js` | You, in Chrome on the phone | Nothing to open them. They exist only while `OWNER_CREDENTIAL` is set |
-| `POST /trial/send`, `/trial/result` | That page, to send one fixed test alert and to ask what happened to it | `Authorization: Bearer <OWNER_CREDENTIAL>` |
+| `GET /setup`, and its script, service worker, manifest, and icons | You, in Chrome on the phone | Nothing to open them. They exist only while `OWNER_CREDENTIAL` is set |
+| `POST /setup/list`, `/setup/save` | That page, to list the phone setups and to add one | `Authorization: Bearer <OWNER_CREDENTIAL>` |
 
 A successful spend answers 200 with `{"result": "consumed", "action": {...}}`. A refusal answers `{"result": "refused", "reason": "..."}` with status 409, or 400 if the request makes no sense. A missing or wrong credential always gets the same 401.
 
@@ -129,7 +129,7 @@ The rules are not written twice. `ApprovalStore` talks to a small interface in `
 | `WEBHOOK_SECRET` | yes | Signs the Approve and Deny links |
 | `REQUEST_CREDENTIAL` | yes | Lets an agent ask and check |
 | `SPEND_CREDENTIAL` | yes | Lets an executor spend an approval |
-| `OWNER_CREDENTIAL` | no | Lets the owner send the test alert. Without it, only the trial page is closed. Never give it to Claude |
+| `OWNER_CREDENTIAL` | no | Lets the owner set up a phone. Without it, no phone is active and `/setup` is closed. Never give it to Claude |
 | `NTFY_TOPIC` | yes | The topic your phone subscribes to. ntfy allows letters, digits, `-`, and `_`, up to 64 characters |
 | `PUBLIC_BASE_URL` | yes | The Worker's own `https://` address, with nothing after the host |
 | `NTFY_TOKEN` | no | Access token for ntfy |
@@ -153,6 +153,10 @@ Add a custom connector with the address `https://<your worker>/mcp` and a reques
 ### Known limitation
 
 The database refuses changes to the audit log and to decisions, but only the usual kind. Someone who can run any SQL on the real database can still overwrite rows, audit events included, with `INSERT OR REPLACE`, or approve a waiting request. That takes the owner's Cloudflare account, or a change to the gate's code. No address of the gate offers it. The attack check does not test this and says so (ADR 0008).
+
+### Which phone is active
+
+Each setup is a row in `phone_setups`, which can only be added to. The newest is active, but only if it was made with the `OWNER_CREDENTIAL` and `WEBHOOK_SECRET` that the gate has now. If not, no phone is active. An older setup is never used again. The audit log names the setup that answered (ADR 0011).
 
 ### Finding refused callers
 

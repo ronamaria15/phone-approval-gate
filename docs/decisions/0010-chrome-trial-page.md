@@ -1,6 +1,6 @@
 # 0010: The trial page for one alert through Chrome
 
-- **Status:** Accepted when the owner merges this. Temporary: task 2.5d replaces the page.
+- **Status:** Replaced by ADR 0011. The alert arrived, and the trial page is removed.
 - **Date:** 2026-12-26
 
 ## Context

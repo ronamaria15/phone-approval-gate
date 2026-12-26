@@ -37,7 +37,7 @@ export function readConfig(env: WorkerSettings) {
   const webhookSecret = secret("WEBHOOK_SECRET");
   const requestCredential = secret("REQUEST_CREDENTIAL");
   const spendCredential = secret("SPEND_CREDENTIAL");
-  // Only the trial page needs it, so without it only that page is closed.
+  // Only setting up a phone needs it, so without it only that is closed.
   const ownerCredential = env.OWNER_CREDENTIAL === undefined ? undefined : secret("OWNER_CREDENTIAL");
   // Messages to the phone hold working Approve links, so whoever knows the
   // topic can approve. It is a secret like the others.

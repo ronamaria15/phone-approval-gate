@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { ApprovalStore, hashAction, type Action } from "../approvals.js";
 import type { GateDatabase } from "../database.js";
+import { PhoneSetups } from "../phone-setups.js";
 import { signDecision } from "../sign.js";
 import { handleDecision } from "../webhook.js";
 
@@ -572,4 +573,99 @@ test("a used idempotency key with a different action is logged on the request it
     assert.throws(() => store.createWithKey({ ...action, target: "o/r#evil" }, HOUR, "attempt-0012-uuid"), /different action/);
   }
   assert.deepEqual(refusedEvents(db, request.id), [rest("different_action")]);
+});
+
+// The owner's one phone (ADR 0011).
+
+const ownerCredential = "o".repeat(32);
+const phone = (name: string) => ({ endpoint: `https://push.example/${name}`, p256dh: `${name} p256dh`, auth: `${name} auth` });
+
+// A press of a button that was signed for this setup.
+function answer({ store }: TestStore, setups: PhoneSetups, req: { id: string; expiresAt: number }, setup: string, key = secret) {
+  const params = new URLSearchParams({ request: req.id, decision: "approved", expires: String(req.expiresAt), setup,
+    sig: signDecision(key, req.id, "approved", req.expiresAt, setup) });
+  return handleDecision(store, secret, params, OWNER, (id) => setups.active()?.id === id);
+}
+
+test("only the newest phone setup answers, and the log says which one did", (fresh) => {
+  const gate = fresh();
+  const { store, db, clock } = gate;
+  const setups = new PhoneSetups(db, { webhookSecret: secret, ownerCredential }, clock.now);
+  assert.equal(setups.active(), null);
+  const req = store.create(action, HOUR);
+  assert.equal(answer(gate, setups, req, "nobody").status, 409);
+
+  assert.equal(setups.add(phone("one")), null);
+  const one = setups.active()!;
+  clock.advance(5);
+  assert.equal(setups.add(phone("two"))?.id, one.id);
+  const two = setups.active()!;
+  assert.deepEqual(setups.list(), [{ id: two.id, at: one.created_at + 5, active: true }, { id: one.id, at: one.created_at, active: false }]);
+
+  assert.equal(answer(gate, setups, req, one.id).message, "this phone setup is not active");
+  assert.equal(answer(gate, setups, req, two.id, "x".repeat(32)).status, 403);
+  assert.equal(store.get(req.id)?.status, "pending");
+  assert.equal(answer(gate, setups, req, two.id).status, 200);
+  assert.equal(answer(gate, setups, req, two.id).status, 409); // the same answer again
+  assert.deepEqual(refusedEvents(db, req.id), [
+    { reason: "this phone setup is not active", setup: "nobody" }, { reason: "this phone setup is not active", setup: one.id },
+    { reason: "invalid signature" }, // a forger's words are not logged
+    { reason: "already approved", setup: two.id },
+  ]);
+  const [decided] = db.all<{ detail_json: string }>("SELECT detail_json FROM events WHERE event = 'decided'");
+  assert.deepEqual(JSON.parse(decided.detail_json), { decision: "approved", via: "phone", setup: two.id });
+});
+
+test("a changed secret ends the newest setup, and an older one never counts again", (fresh) => {
+  const { db, clock } = fresh();
+  const open = (webhookSecret: string, owner?: string) => new PhoneSetups(db, { webhookSecret, ownerCredential: owner }, clock.now);
+  open(secret, ownerCredential).add(phone("one"));
+  assert.ok(open(secret, ownerCredential).active());
+  for (const [webhookSecret, owner] of [[secret, "n".repeat(32)], ["n".repeat(32), ownerCredential], [secret, undefined]] as const) {
+    assert.equal(open(webhookSecret, owner).active(), null);
+  }
+  assert.throws(() => open(secret).add(phone("none")), /OWNER_CREDENTIAL/);
+  assert.equal(open(secret, "n".repeat(32)).add(phone("two")), null);
+  // With the first secret again, the first setup is still not the newest.
+  assert.equal(open(secret, ownerCredential).active(), null);
+});
+
+test("phone setups and the push key can only be added, even with direct SQL", (fresh) => {
+  const { db, clock } = fresh();
+  const setups = new PhoneSetups(db, { webhookSecret: secret, ownerCredential }, clock.now);
+  setups.add(phone("one"));
+  setups.add(phone("two"));
+  setups.savePushKey({ publicKey: "first", privateKey: "first" });
+  setups.savePushKey({ publicKey: "second", privateKey: "second" }); // too late, so it changes nothing
+  const everything = () => JSON.stringify([db.all("SELECT * FROM phone_setups"), db.all("SELECT * FROM push_key")]);
+  const before = everything();
+  assert.match(before, /"public_key":"first"/);
+  const insert = (number: string, id: string, how = "INSERT") =>
+    `${how} INTO phone_setups (number, id, endpoint, p256dh, auth, seal, created_at) SELECT ${number}, ${id}, 'x', 'x', 'x', 'x', 1 FROM phone_setups WHERE number = 1`;
+  for (const sql of [
+    "UPDATE phone_setups SET created_at = 1", "UPDATE phone_setups SET number = number + 5", "UPDATE OR REPLACE phone_setups SET number = 2 WHERE number = 1",
+    "DELETE FROM phone_setups", "DELETE FROM phone_setups WHERE number = 2",
+    insert("2", "'new'", "INSERT OR REPLACE"), insert("3", "id", "INSERT OR REPLACE"), // the same number, and the same id
+    insert("9", "'new'"), insert("0", "'new'"), insert("NULL", "'new'"),
+    `${insert("1", "'new'")} ON CONFLICT DO UPDATE SET endpoint = 'x'`,
+  ]) assert.throws(() => db.all(sql), /only added to/, sql);
+  for (const sql of ["UPDATE push_key SET private_key = 'x'", "DELETE FROM push_key", "INSERT INTO push_key VALUES ('x', 'x', 1)",
+    "INSERT OR REPLACE INTO push_key (rowid, public_key, private_key, created_at) VALUES (1, 'x', 'x', 1)"]) {
+    assert.throws(() => db.all(sql), /made once/, sql);
+  }
+  assert.equal(everything(), before);
+});
+
+test("changing any part of a setup's row makes it invalid", (fresh) => {
+  const { db, clock } = fresh();
+  const setups = new PhoneSetups(db, { webhookSecret: secret, ownerCredential }, clock.now);
+  setups.add(phone("one"));
+  db.all("DROP TRIGGER phone_setups_never_changed"); // so that only the seal is left to notice
+  for (const column of ["id", "endpoint", "p256dh", "auth", "seal", "created_at"]) {
+    const [{ old }] = db.all<{ old: string | number }>(`SELECT ${column} AS old FROM phone_setups`);
+    db.all(`UPDATE phone_setups SET ${column} = ?`, column === "created_at" ? 5 : "");
+    assert.equal(setups.active(), null, column);
+    db.all(`UPDATE phone_setups SET ${column} = ?`, old);
+    assert.ok(setups.active(), column);
+  }
 });

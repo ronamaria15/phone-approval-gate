@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { ApprovalStore, hashAction, type Action } from "../approvals.js";
 import { openDatabase, sqliteFile } from "../db.js";
+import { PhoneSetups } from "../phone-setups.js";
 import { OWNER } from "./helpers.js";
 
 const action: Action = { type: "merge_pr", target: "o/r#9", params: {}, summary: "merge 9" };
@@ -140,7 +141,15 @@ const V3_CHANGE = `
   PRAGMA user_version = 3;
 `;
 
-for (const [version, schema] of [[1, V1_SCHEMA], [2, V1_SCHEMA + V2_CHANGE], [3, V1_SCHEMA + V2_CHANGE + V3_CHANGE]] as const)
+// What version 4 added, exactly as it shipped (PR #15). Do not update this copy.
+const V4_CHANGE = `
+  CREATE INDEX events_refused ON events (request_id, event, detail_json, at)
+  WHERE event IN ('refused', 'rejected');
+  PRAGMA user_version = 4;
+`;
+
+for (const [version, schema] of [[1, V1_SCHEMA], [2, V1_SCHEMA + V2_CHANGE], [3, V1_SCHEMA + V2_CHANGE + V3_CHANGE],
+  [4, V1_SCHEMA + V2_CHANGE + V3_CHANGE + V4_CHANGE]] as const)
 test(`a version ${version} database upgrades in place and keeps its history`, () => {
   const dir = mkdtempSync(join(tmpdir(), "gate-test-"));
   const path = join(dir, "approvals.db");
@@ -161,13 +170,17 @@ test(`a version ${version} database upgrades in place and keeps its history`, ()
     openDatabase(path, OWNER, "Owner").close();
     const db = openDatabase(path, OWNER, "Owner"); // a second open must not migrate again
     const store = new ApprovalStore(sqliteFile(db));
-    assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 4);
+    assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 5);
     assert.equal(store.get("old-1")?.approverId, OWNER);
     assert.equal((db.prepare("SELECT COUNT(*) AS n FROM events").get() as { n: number }).n, 1);
     assert.deepEqual(store.consume("old-1", hash), { result: "consumed" });
     assert.deepEqual(store.consume("old-1", hash), { result: "refused", reason: "already_consumed" });
     store.countRefusal("spend", "wrong_credential");
     store.noteRefusal("old-1", "refused", "bad_request"); // uses the new index
+    const setups = new PhoneSetups(sqliteFile(db), { webhookSecret: "w".repeat(32), ownerCredential: "o".repeat(32) });
+    assert.deepEqual(setups.list(), []);
+    setups.add({ endpoint: "e", p256dh: "p", auth: "a" });
+    assert.equal(setups.active()?.endpoint, "e");
     assert.throws(() => db.exec("UPDATE requests SET consumed_at = 1 WHERE id = 'old-1'"), /already used/);
     db.close();
   } finally {

@@ -182,17 +182,18 @@ export class ApprovalStore {
   // A refusal of a real request goes in the audit log. All requests share the
   // first 100 a day that are logged one by one. After that, each request still
   // gets its own event, so a flood on one cannot hide another (ADR 0007).
-  refuseRequest(id: string, place: string, event: "refused" | "rejected", reason: string): void {
-    if (this.countRefusal(place, `known_request_${reason.replaceAll(" ", "_")}`)) this.logEvent(id, null, event, { reason });
-    else this.noteRefusal(id, event, reason);
+  // `setup` is the phone that was refused, if a valid signature names one.
+  refuseRequest(id: string, place: string, event: "refused" | "rejected", reason: string, setup?: string): void {
+    if (this.countRefusal(place, `known_request_${reason.replaceAll(" ", "_")}`)) this.logEvent(id, null, event, { reason, setup });
+    else this.noteRefusal(id, event, reason, setup);
   }
 
   // Writes one event that covers this refusal and any more like it today, for
   // this request and reason. The log itself says whether it is there already,
   // so repeats and restarts add nothing. How many there were is only in the
   // count, which the caller must add. An unknown id has no log to go in.
-  noteRefusal(id: string, event: "refused" | "rejected", reason: string): void {
-    const detail = { reason, covers_rest_of_day: true };
+  noteRefusal(id: string, event: "refused" | "rejected", reason: string, setup?: string): void {
+    const detail = { reason, setup, covers_rest_of_day: true };
     const today = Date.parse(this.today());
     const noted = this.db.all(`SELECT 1 FROM events INDEXED BY events_refused
         WHERE event IN ('refused', 'rejected') AND request_id = ? AND event = ? AND detail_json = ? AND at >= ? AND at < ? LIMIT 1`,
@@ -268,8 +269,10 @@ export class ApprovalStore {
   }
 
   // Only a pending, unexpired request can be decided. The WHERE clause and the
-  // trigger both enforce this, so a second decision changes nothing.
-  decide(id: string, decision: "approved" | "denied", approverId: string, via = "phone"): boolean {
+  // trigger both enforce this, so a second decision changes nothing. The log
+  // says which phone setup answered, if the signature names one.
+  decide(id: string, decision: "approved" | "denied", approverId: string, setup?: string): boolean {
+    const via = "phone";
     const now = this.now();
     return this.db.transaction(() => {
       const changed = this.db.all(`UPDATE requests
@@ -277,7 +280,7 @@ export class ApprovalStore {
         WHERE id = ? AND status = 'pending' AND expires_at > ?
         RETURNING id`, decision, now, via, approverId, id, now);
       if (changed.length !== 1) return false;
-      this.logEvent(id, approverId, "decided", { decision, via });
+      this.logEvent(id, approverId, "decided", { decision, via, setup });
       return true;
     });
   }
