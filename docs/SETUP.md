@@ -158,7 +158,7 @@ The failed run shows one line with the reason. While you find out why, nothing u
 
 If the run shows none of these lines, the check itself did not finish. Run it again, and tell Claude if it repeats.
 
-If no notification arrives, ask Claude what `notification_error` the gate gave. `ntfy answered 429` means ntfy's limit is reached. The free plan counts by sender address, and Cloudflare's addresses are shared with others, so their messages may use it up.
+If no notification arrives, ask Claude for the whole `notification_error` the gate gave. `ntfy answered 429` means one of [ntfy's limits](https://docs.ntfy.sh/publish/#limitations) is reached (checked 2026-12-26). The free plan counts messages by sender address, and Cloudflare's addresses may be shared with others, who could use up the limit **(?)**. Try again an hour later. If it keeps happening, tell Claude.
 
 If a button on your phone fails or Claude cannot connect, but `/health` says `ok`, Cloudflare may be blocking that app with error 1010. Tell Claude. The way out is a web address of your own instead of `workers.dev`.
 

@@ -74,7 +74,7 @@ This is schema version 3, written once in `src/migrations.ts` for both databases
 - **Task 2.5** must deploy `dist/bundled/worker.js` as it is (`no_bundle` in `wrangler`), so what was tested is what runs. A deploy replaces plain variables that were set in the dashboard, unless `keep_vars` is on (same page, checked 2026-12-25). So it must set `keep_vars`, or `PUBLIC_BASE_URL` would vanish and the gate would refuse everything.
 - **A flood can still use up the free daily allowance.** Each refused call costs one request and at least one row written. That stops the gate, which is safe, and storage stays small either way. Task 2.4 reduces it (ADR 0007).
 - In the local simulator a call to `/mcp` took about 5 ms in total, including the test's own overhead, against a limit of 10 ms of processing. The live service has not been measured.
-- An error while sending a notification is logged by its type only. Its message could contain the ntfy token.
+- An error while sending a notification is logged by its type only. Its message could contain the ntfy token. If ntfy itself refuses, its HTTP status and numeric error code are also recorded and given to the agent, but never its text.
 
 ## Alternatives considered
 
