@@ -5,7 +5,10 @@ import { httpsOrigin } from "./config.js";
 import { withTimeLimit } from "./time-limit.js";
 
 const Health = z.object({ status: z.string(), commit: z.string() });
-const Attacks = z.object({ commit: z.string(), attacks: z.record(z.string(), z.string()) });
+const Attacks = z.union([
+  z.object({ commit: z.string(), attacks: z.record(z.string(), z.string()) }),
+  z.object({ result: z.string() }), // it did not run
+]);
 
 // Asks the deployed gate whether this exact version is answering, is set up,
 // and refuses the database attacks (ADR 0008). A deploy takes a few minutes,
@@ -51,11 +54,15 @@ export async function checkHealth(opts: {
     if (health.status === "not configured") {
       return { ok: false, message: "the new version is answering, but a setting is missing or wrong, so it refuses everything. The Worker's log in Cloudflare names the setting" };
     }
+    if (health.status === "not at its own address") {
+      return { ok: false, message: "GATE_URL and the gate's PUBLIC_BASE_URL are different addresses, so the buttons on the phone go somewhere else" };
+    }
     // Quoted, so that text from the address stays on one line.
     if (health.status !== "ok") return { ok: false, message: `the gate says ${JSON.stringify(health.status)}`, again: true };
 
     const answer = await ask("/attack-check", Attacks);
     if (typeof answer === "string") return { ok: false, message: answer, again: true };
+    if (!("attacks" in answer)) return { ok: false, message: `the attack check says ${JSON.stringify(answer.result)}`, again: true };
     if (answer.commit !== commit) return { ok: false, message: "the attack check is answering for another version", again: true };
     const open = ATTACKS.filter(({ name }) => answer.attacks[name] !== "refused").map(({ name }) => name);
     if (open.length > 0) return { ok: false, message: `do not trust this gate. These database attacks were not refused: ${open.join(", ")}` };

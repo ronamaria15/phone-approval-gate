@@ -101,7 +101,7 @@ Without `NTFY_TOPIC`, approvals are still created, but no phone notification is 
 | `POST /mcp` | The agent, with the tools `request_approval` and `check_approval` | `Authorization: Bearer <REQUEST_CREDENTIAL>` |
 | `POST /spend` | The executor, with `{"request_id": "...", "hash": "..."}`, and `"command_only": true` if it only runs commands | `Authorization: Bearer <SPEND_CREDENTIAL>` |
 | `POST /decide` | The phone's buttons | The signature in the link |
-| `GET /health` | The health check, or you in a browser | Nothing. It says whether the gate works and which commit is running |
+| `GET /health` | The health check, or you in a browser | Nothing. It says whether the gate works, whether it was opened at its own `PUBLIC_BASE_URL`, and which commit is running |
 | `GET /attack-check` | The same | Nothing. It shows the result of fixed attacks on a separate test database |
 
 A successful spend answers 200 with `{"result": "consumed", "action": {...}}`. A refusal answers `{"result": "refused", "reason": "..."}` with status 409, or 400 if the request makes no sense. A missing or wrong credential always gets the same 401.
@@ -140,7 +140,7 @@ Add a custom connector with the address `https://<your worker>/mcp` and a reques
 
 ### Deploying
 
-[docs/SETUP.md](docs/SETUP.md) has the owner's steps, all possible from a phone, including what to do if the health check fails and how to go back to the previous version. ADR 0008 explains the design.
+[docs/SETUP.md](docs/SETUP.md) has the owner's steps, including what to do if the health check fails and how to go back to the previous version. They are written for a phone, but nobody has tried them on one yet. ADR 0008 explains the design.
 
 - Cloudflare runs `npm run deploy` when `main` changes. It runs all the tests first, and uploads nothing if one fails. Do not run it yourself.
 - `wrangler.jsonc` holds the deploy settings. The tests read the same file.

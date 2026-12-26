@@ -1,7 +1,7 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -39,6 +39,13 @@ test("the health answer names the version, and reveals no secret, setting, or to
   const good = await get("/health");
   assert.deepEqual([good.status, good.json()], [200, { status: "ok", commit: COMMIT }]);
 
+  // At any other address, the buttons would go somewhere else (PUBLIC_BASE_URL).
+  const moved = start(t, "deployed", { bindings: { ...CONFIG, PUBLIC_BASE_URL: "https://elsewhere.example" } });
+  const elsewhere = await moved.get("/health");
+  assert.deepEqual([elsewhere.status, elsewhere.json()], [503, { status: "not at its own address", commit: COMMIT }]);
+  assert.match(moved.logs.join(), /PUBLIC_BASE_URL/);
+  assert.doesNotMatch(moved.logs.join(), /elsewhere/);
+
   // Without a secret the new version still says which one it is.
   const logs: string[] = [];
   for (const name of ["WEBHOOK_SECRET", "REQUEST_CREDENTIAL", "SPEND_CREDENTIAL", "NTFY_TOPIC", "PUBLIC_BASE_URL"]) {
@@ -59,7 +66,7 @@ test("a gate whose database does not open is not healthy", async (t) => {
   await before.mf.dispose();
   const { get } = start(t, "test", { dataDir });
   const answer = await get("/health");
-  assert.deepEqual([answer.status, answer.json()], [503, { status: "the gate's database did not open", commit: COMMIT }]);
+  assert.deepEqual([answer.status, answer.json()], [503, { status: "the gate's database is not working", commit: COMMIT }]);
 });
 
 test("asking for health many times writes nothing, and only GET is answered", async (t) => {
@@ -111,6 +118,34 @@ test("the attacks run once a day for each version, however often anyone asks", a
   assert.equal(new Set(answers.map((a) => a.json().checked_at)).size, 1);
 });
 
+test("a result is never shown for a version that did not run the attacks", async (t) => {
+  // For minutes after a deploy, the object that the new version asks can still
+  // run the old code. Both starts use the same object and the same storage.
+  const old = "a".repeat(40);
+  const dataDir = folder(t);
+  const name = `${COMMIT} ${new Date().toISOString().slice(0, 10)}`;
+  const before = start(t, "deployed", { dataDir, bindings: { GATE_COMMIT: old } });
+  const objects = await before.mf.getDurableObjectNamespace("ATTACK_CHECK");
+  const early = await objects.get(objects.idFromName(name)).fetch("https://attack-check/", { headers: { "Gate-Commit": COMMIT } });
+  const refusal = await early.text();
+  await before.mf.dispose();
+
+  const restarted = Date.now();
+  const after = start(t, "deployed", { dataDir });
+  const { status, json } = await after.get("/attack-check");
+  assert.deepEqual([status, json().commit], [200, COMMIT]);
+  assert.ok(Date.parse(json().checked_at) >= restarted, "the old version's result was shown as the new version's");
+  assert.deepEqual([early.status, JSON.parse(refusal)], [503, { result: "updating" }]);
+});
+
+test("the attack check does not run for a version without a name", async (t) => {
+  // Two such versions could not be told apart.
+  const { get } = start(t, "deployed", { bindings: { GATE_COMMIT: "" } });
+  const { status, json } = await get("/attack-check");
+  assert.deepEqual([status, json()], [503, { result: "this version does not know its commit" }]);
+  assert.equal((await get("/health")).json().commit, "unknown");
+});
+
 test("the attack check reports each protection that is missing", () => {
   const fresh = () => sqliteFile(openDatabase(":memory:", "attack-check", "Attack check"));
   assert.ok(runAttacks(fresh()).every((r) => r.refused));
@@ -156,9 +191,15 @@ test("the health check passes the deployed Worker, with a name that Cloudflare l
   assert.match(outcome.message, /setting is missing/);
 });
 
+// Whether the owner's table has a row that quotes a part of this message.
+const setup = readFileSync(new URL("../../docs/SETUP.md", import.meta.url), "utf8");
+const phrases = setup.split("## If the health check fails")[1].split("\n## ")[0].split("\n")
+  .filter((line) => line.startsWith("| `")).flatMap((line) => [...line.split(" | ")[0].matchAll(/`([^`]+)`/g)].map((m) => m[1]));
+const advised = (message: string) => phrases.some((phrase) => message.includes(phrase));
+
 test("anything but the new version, healthy and complete, fails the health check", async (t) => {
   const health = { status: "ok", commit: COMMIT };
-  const attacks = { commit: COMMIT, attacks: Object.fromEntries(names.map((name) => [name, "refused"])) };
+  const attacks = { result: "every attack was refused", commit: COMMIT, attacks: Object.fromEntries(names.map((name) => [name, "refused"])) };
   const ask = (answers: (path: string, turn: number) => Response | Promise<Response>) => {
     let turn = 0;
     return checkHealth({
@@ -177,9 +218,17 @@ test("anything but the new version, healthy and complete, fails the health check
     ["the old version never goes away", steady({ ...health, commit: "a".repeat(40) }), /new version is not answering/],
     ["the version is unknown", steady({ status: "ok", commit: "unknown" }), /new version is not answering/],
     ["half of it is still the old version", steady({ status: "updating", commit: COMMIT }), /updating/],
-    ["the database did not open", steady({ status: "the gate's database did not open", commit: COMMIT }), /database did not open/],
+    ["the database did not open", steady({ status: "the gate's database is not working", commit: COMMIT }), /database is not working/],
+    ["it answers at the wrong address", steady({ status: "not at its own address", commit: COMMIT }), /PUBLIC_BASE_URL/],
+    ["a setting is missing", steady({ status: "not configured", commit: COMMIT }), /a setting is missing or wrong/],
     ["the gate cannot be reached", () => { throw new Error("offline"); }, /did not answer/],
     ["an error page", () => new Response("<h1>error 1010</h1>", { status: 403 }), /status 403/],
+    ["no Worker at the address", () => new Response("error 1042", { status: 404 }), /status 404/],
+    ["too many requests", () => new Response("error 1027", { status: 429 }), /status 429/],
+    ["the Worker failed", () => new Response("error 1101", { status: 500 }), /status 500/],
+    ["the attack check cannot be reached", (path) => { if (path === "/health") return Response.json(health); throw new Error("offline"); }, /attack-check did not answer/],
+    ["the test object still runs the old version", steady(health, { result: "updating" }), /attack check says "updating"/],
+    ["the attacks could not run", steady(health, { result: "the attack check did not run" }), /attack check says "the attack check did not run"/],
     ["an attack got through", steady(health, { ...attacks, attacks: { ...attacks.attacks, [names[0]]: "NOT REFUSED" } }), /attack.*change an audit event/],
     ["an attack was left out", steady(health, { ...attacks, attacks: fewer }), /attack.*change an audit event/],
     ["the attacks ran on another version", steady(health, { ...attacks, commit: "a".repeat(40) }), /attack check/],
@@ -188,6 +237,7 @@ test("anything but the new version, healthy and complete, fails the health check
     const outcome = await ask(answers);
     assert.equal(outcome.ok, false, name);
     assert.match(outcome.message, message, name);
+    assert.ok(advised(outcome.message), `docs/SETUP.md has no row for: ${outcome.message}`);
   }
   // Text from the address cannot start a new line in the log.
   assert.doesNotMatch((await ask(steady({ status: "x\n::error::y", commit: COMMIT }))).message, /\n/);
@@ -199,4 +249,5 @@ test("a failed health check fails the run and says why", () => {
     { encoding: "utf8", env: { GATE_URL: "", GATE_COMMIT: COMMIT } });
   assert.equal(status, 1);
   assert.match(stdout, /^::error::Health check failed: GATE_URL must be an address/);
+  assert.ok(advised(stdout));
 });

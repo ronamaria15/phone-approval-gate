@@ -63,7 +63,7 @@ const bearer = (request: Request) => /^Bearer +(\S+)$/i.exec(request.headers.get
 const SpendBody = z.object({ request_id: z.string(), hash: z.string(), command_only: z.literal(true).optional() });
 const refused = (status: number, reason: string) => Response.json({ result: "refused", reason }, { status });
 
-const commitOf = (env: Env) => env.GATE_COMMIT ?? "unknown";
+const commitOf = (env: Env) => env.GATE_COMMIT || "unknown";
 
 // The Durable Object: the only copy of the requests and the audit log. It is
 // not on the internet; only the Worker below can call it.
@@ -179,44 +179,57 @@ export class Gate {
 }
 
 // Whether this version works, for anyone who asks (ADR 0008). It says which
-// version is answering even when a secret is missing. Only the log says which
-// secret that is.
-async function health(env: Env): Promise<Response> {
+// version is answering even when a setting is missing or wrong. Only the log
+// says which setting that is.
+async function health(env: Env, url: string): Promise<Response> {
   const commit = commitOf(env);
   const answer = (code: number, status: string) =>
     Response.json({ status, commit }, { status: code, headers: { "Cache-Control": "no-store" } });
-  if (!isConfigured(env)) return answer(503, "not configured");
+  const config = configOf(env);
+  if (!config) return answer(503, "not configured");
+  // Otherwise this address works, but every button on the phone goes elsewhere.
+  if (new URL(url).host !== new URL(config.ntfy.publicBaseUrl).host) {
+    console.error("PUBLIC_BASE_URL is not the address that /health was opened at, so the phone's buttons go somewhere else");
+    return answer(503, "not at its own address");
+  }
   try {
     const running = await (await env.GATE.get(env.GATE.idFromName("gate")).fetch(new Request("https://gate/health"))).text();
-    // For a moment after a deploy, the object can still run the old version.
+    // For up to five minutes after a deploy, the object can still run the old
+    // version (ADR 0008).
     return running === commit ? answer(200, "ok") : answer(503, "updating");
   } catch (err) {
+    // It did not open, or Cloudflare refused, for example at a daily limit.
     console.error(`the gate's object did not answer: ${(err as Error).message}`);
-    return answer(503, "the gate's database did not open");
+    return answer(503, "the gate's database is not working");
   }
 }
 
 // Shows the result of the database attacks on this version. The caller chooses
 // nothing: the object's name comes from the version and the date, and the
-// request sent to it is always the same.
+// request sent to it holds only the version.
 async function attackCheck(env: Env): Promise<Response> {
-  const name = `${commitOf(env)} ${new Date().toISOString().slice(0, 10)}`;
+  const headers = { "Content-Type": "application/json", "Cache-Control": "no-store" };
+  const failed = (result: string) => new Response(JSON.stringify({ result }), { status: 503, headers });
+  const commit = env.GATE_COMMIT;
+  // Without a name, one version's result could be shown for another.
+  if (!commit) return failed("this version does not know its commit");
+  const name = `${commit} ${new Date().toISOString().slice(0, 10)}`;
   try {
-    const result = await env.ATTACK_CHECK.get(env.ATTACK_CHECK.idFromName(name)).fetch(new Request("https://attack-check/"));
-    return new Response(result.body, { status: result.status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
+    const result = await env.ATTACK_CHECK.get(env.ATTACK_CHECK.idFromName(name))
+      .fetch(new Request("https://attack-check/", { headers: { "Gate-Commit": commit } }));
+    return new Response(result.body, { status: result.status, headers });
   } catch (err) {
     console.error(`the attack check did not run: ${(err as Error).message}`);
-    return new Response("the attack check did not run", { status: 503 });
+    return failed("the attack check did not run");
   }
 }
 
-function isConfigured(env: Env): boolean {
+function configOf(env: Env): ReturnType<typeof readConfig> | null {
   try {
-    readConfig(env);
-    return true;
+    return readConfig(env);
   } catch (err) {
     console.error(`${(err as Error).message}. Refusing everything.`);
-    return false;
+    return null;
   }
 }
 
@@ -227,10 +240,10 @@ export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const { pathname } = new URL(request.url);
     // These two need no credential: they take no input and change nothing real.
-    if (request.method === "GET" && pathname === "/health") return health(env);
+    if (request.method === "GET" && pathname === "/health") return health(env, request.url);
     if (request.method === "GET" && pathname === "/attack-check") return attackCheck(env);
 
-    if (!isConfigured(env)) return new Response("gate is not configured", { status: 503 });
+    if (!configOf(env)) return new Response("gate is not configured", { status: 503 });
     if (!PATHS.includes(pathname) || (pathname === "/decide" && request.method !== "POST")) {
       return new Response("not found", { status: 404 });
     }

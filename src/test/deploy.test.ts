@@ -34,12 +34,13 @@ test("npm run deploy deploys nothing when a test fails, and names the commit whe
   writeFileSync(join(bin, "wrangler"), '#!/bin/sh\necho "$@" > deployed.txt\n');
   chmodSync(join(bin, "wrangler"), 0o755);
   const deployed = join(dir, "deployed.txt");
-  const deploy = (testCommand: string) => {
+  const deploy = (testCommand: string, commit = COMMIT) => {
     writeFileSync(join(dir, "package.json"), JSON.stringify({ scripts: { deploy: scripts.deploy, test: testCommand } }));
-    return run("npm", ["run", "deploy"], dir, dir, { WORKERS_CI_COMMIT_SHA: COMMIT }).status;
+    return run("npm", ["run", "deploy"], dir, dir, { WORKERS_CI_COMMIT_SHA: commit }).status;
   };
 
   assert.notEqual(deploy("exit 1"), 0);
+  assert.notEqual(deploy("exit 0", ""), 0); // a version must know its commit
   assert.equal(existsSync(deployed), false);
   assert.equal(deploy("exit 0"), 0);
   assert.equal(readFileSync(deployed, "utf8"), `deploy --var GATE_COMMIT:${COMMIT}\n`);

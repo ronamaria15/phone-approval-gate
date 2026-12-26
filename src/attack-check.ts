@@ -112,8 +112,15 @@ export function runAttacks(db: GateDatabase): { name: string; refused: boolean }
 export class AttackCheck {
   constructor(private state: { storage: DurableStorage }, private env: { GATE_COMMIT?: string }) {}
 
-  // Nothing here waits, so Cloudflare saves all of it together or none of it.
-  async fetch(): Promise<Response> {
+  // The Worker names the version it wants attacked. For some minutes after a
+  // deploy, this object can still run other code. Its result would then be shown
+  // under the wrong name, so it stops before it opens or saves anything, and the
+  // object is still empty when the right version arrives.
+  //
+  // After that nothing waits, so Cloudflare saves all of it together or none.
+  async fetch(request: Request): Promise<Response> {
+    const commit = this.env.GATE_COMMIT;
+    if (!commit || request.headers.get("Gate-Commit") !== commit) return Response.json({ result: "updating" }, { status: 503 });
     const db = openDurableDatabase(this.state.storage, OWNER, "Attack check");
     db.all("CREATE TABLE IF NOT EXISTS attack_results (checked_at INTEGER NOT NULL, results_json TEXT NOT NULL)");
     const saved = () => db.all<{ checked_at: number; results_json: string }>("SELECT checked_at, results_json FROM attack_results")[0];
@@ -125,7 +132,7 @@ export class AttackCheck {
     const good = results.every((r) => r.refused);
     const answer = {
       result: good ? "every attack was refused" : "AN ATTACK WAS NOT REFUSED. Do not trust this gate",
-      commit: this.env.GATE_COMMIT ?? "unknown",
+      commit,
       checked_at: new Date(checked_at).toISOString(),
       attacks: Object.fromEntries(results.map((r) => [r.name, r.refused ? "refused" : "NOT REFUSED"])),
       not_checked: "Someone with direct access to the database can still approve a request, and can overwrite rows, audit events included, with INSERT OR REPLACE. This is a known gap (ADR 0008).",
