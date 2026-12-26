@@ -30,16 +30,21 @@ Work from top to bottom, one task per PR. **Owner** marks steps only the owner c
 - [x] **2.5 Deploy automatically when `main` changes.**
   - Done when: a merge deploys only after tests pass, a failed health check is reported, and going back to the previous version is documented. A check can run the database attacks against the deployed Worker, using a separate test object.
   - Needs: 2.4
-- [ ] **2.5a Owner: connect Cloudflare to this repository.** Follow Parts 1 to 7 of [SETUP.md](SETUP.md): two-factor sign-in on, preview builds off, and `npm run deploy` as the deploy command. Add the secrets in Cloudflare's dashboard, never in chat, the repo, or a Claude environment.
+- [x] **2.5a Owner: connect Cloudflare to this repository.** Follow Parts 1 to 7 of [SETUP.md](SETUP.md): two-factor sign-in on, preview builds off, and `npm run deploy` as the deploy command. Add the secrets in Cloudflare's dashboard, never in chat, the repo, or a Claude environment.
   - Needs: 2.5
-- [ ] **2.5b Approve on a page that shows the whole action.** Follow ADR 0009. The page opens from a signed link.
-  - Done when: the page shows everything the executor would run, and Approve and Deny work once, before expiry. A forged, expired, or reused link is refused and logged. Hostile text in a request is shown as text and never runs. The view link alone cannot approve.
-  - Needs: 2.5
-- [ ] **2.5c Alert the owner's phone through Chrome.** Follow ADR 0009. Start with a trial that sends one harmless alert to the owner's phone, as its own PR. Build the rest only if it arrives.
-  - Done when: only `OWNER_CREDENTIAL` can set up a phone, one phone is active at a time, a replaced phone is told, and changing the secret disconnects it. The encryption passes the example in RFC 8291. The gate sends only to allowed push hosts. A failed alert is reported and never goes to ntfy instead. Old databases upgrade. SETUP.md has the owner's steps.
+- [ ] **2.5b Try one alert through Chrome.** Follow ADR 0009. A small trial page, on the live gate, that sends one fixed alert to the phone that opened it.
+  - Done when: only `OWNER_CREDENTIAL` can send it, after a short delay so the screen can be off. The alert says only that it is a test, and holds nothing from a request and no link that can approve. A refusal by the push service is shown on the page. Without the secret, only this page is closed and everything else works as before. SETUP.md has the owner's steps.
+  - Needs: 2.5a
+- [ ] **2.5c Owner: try the alert.** Test with the screen off, on mobile data, and with battery saver on. Write in this file whether each arrived, and how fast. If none arrive, stop here and choose another way (ADR 0009).
   - Needs: 2.5b
-- [ ] **2.6 Owner: test on a real phone.** Follow Part 8 of [SETUP.md](SETUP.md). Approve one request, deny one, and let one expire. Check that the notification shows the real command.
-  - Needs: 2.5a, with the database attacks refused by the deployed Worker, and 2.5c
+- [ ] **2.5d Set up one phone.** Follow ADR 0009, points 5 to 8 and 14. This replaces the trial page. ntfy still sends the alerts.
+  - Done when: only `OWNER_CREDENTIAL` can set up a phone, and one is active at a time, even with simultaneous setups. The setups are listed after the secret is entered. Signatures from a replaced phone, or from before the secret changed, are refused and logged. The table of setups cannot be changed or deleted from. Old databases upgrade.
+  - Needs: 2.5c, with alerts that arrived
+- [ ] **2.5e Send real alerts, and approve on the page.** Follow ADR 0009, points 1 to 4 and 9 to 13.
+  - Done when: the page shows everything the executor would run, and Approve and Deny each work once, before expiry. Opening the page decides nothing. Forged, expired, and reused signatures are refused and logged. Hostile text is shown as text, checked in a real browser. The encryption passes the example in RFC 8291, and the largest alert fits. A failed alert is reported in fixed words and never goes to ntfy. Until the owner chooses Chrome, ntfy works as before. SETUP.md is rewritten for Chrome, including what to do after a leak.
+  - Needs: 2.5d
+- [ ] **2.6 Owner: test on a real phone.** Follow [SETUP.md](SETUP.md) to choose Chrome, then approve one request, deny one, and let one expire. Check that the page shows the real command.
+  - Needs: 2.5e, with the database attacks refused by the deployed Worker
 
 ## Milestone 3: The first real gated action
 
