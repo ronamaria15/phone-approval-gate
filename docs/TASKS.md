@@ -21,7 +21,7 @@ Work from top to bottom, one task per PR. **Owner** marks steps only the owner c
 - [x] **2.2a Store requests and decisions on Cloudflare.** Follow ADR 0005: a database interface, with one adapter for the SQLite file and one for a Durable Object, and a Worker that receives the phone's decisions.
   - Done when: the same store tests, including the attacks, pass on both adapters, with Cloudflare's local simulator for the Durable Object. A signed decision sent to the Worker is stored, and a forged one is refused and logged. Each change and its audit event are saved together or not at all. The shipped migrations are unchanged, and a test shows that both databases have the same tables and triggers.
   - Needs: 2.2
-- [ ] **2.3 Let remote agents and executors use the gate over HTTPS.**
+- [x] **2.3 Let remote agents and executors use the gate over HTTPS.**
   - Done when: a remote caller can request, check, and spend an approval. Requesting and spending use separate credentials, and neither can approve. Two simultaneous attempts to spend one approval give exactly one success. Missing or wrong credentials are refused and logged.
   - Needs: 2.2a
 - [ ] **2.4 Limit abuse of the public address.**

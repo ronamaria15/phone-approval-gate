@@ -123,6 +123,46 @@ test("a command too long to show in full on the phone is rejected", (fresh) => {
   assert.throws(() => store.create({ type: "run", target: "t", params, summary: "s" }, 60_000), /too long/);
 });
 
+test("an action whose details cannot be shown in full on the phone is rejected", (fresh) => {
+  const { store } = fresh();
+  for (const change of [{ params: { note: "x".repeat(2000) } }, { target: "x".repeat(2000) }, { type: "x".repeat(2000) },
+    { params: { note: "\u202e".repeat(200) } }]) { // short, but long once escaped
+    assert.throws(() => store.create({ ...action, ...change }, 60_000), /too long/);
+  }
+});
+
+test("a command does not excuse a type, target, or summary that cannot be shown in full", (fresh) => {
+  const { store, db } = fresh();
+  const params = { command: "echo", args: ["hi"] };
+  for (const field of ["type", "target", "summary"]) {
+    for (const text of ["x".repeat(2000), "\u202e".repeat(300)]) { // the second is long only once escaped
+      assert.throws(() => store.create({ ...action, params, [field]: text }, 60_000), /too long/, field);
+      assert.throws(() => store.createWithKey({ ...action, [field]: text }, 60_000, "attempt-0006-uuid"), /too long/, field);
+    }
+  }
+  // Each fits alone, but not together.
+  assert.throws(() => store.create({ ...action, target: "x".repeat(600), params: { command: "echo", args: ["x".repeat(600)] } }, 60_000), /too long/);
+  assert.deepEqual(db.all("SELECT id FROM requests"), []);
+});
+
+test("an action the database would change is rejected", (fresh) => {
+  const { store, db } = fresh();
+  // Half of a two-part character cannot be stored, and a number becomes text.
+  // The phone and the executor would then get something nobody asked for.
+  for (const field of ["type", "target", "summary"]) {
+    for (const value of ["a\ud800b", 5]) {
+      assert.throws(() => store.create({ ...action, [field]: value }, 60_000), /cannot be stored exactly/, `${field} ${typeof value}`);
+    }
+  }
+  assert.deepEqual(db.all("SELECT id FROM requests"), []);
+});
+
+test("a command cannot carry other params, which its owner would not see", (fresh) => {
+  const { store } = fresh();
+  const params = { command: "echo", args: ["hi"], sha: "evil" };
+  assert.throws(() => store.create({ ...action, params }, 60_000), /only command and args/);
+});
+
 // Idempotency keys (ADR 0002).
 
 test("same key and action returns the existing request without a new one", (fresh) => {
@@ -323,4 +363,43 @@ test("a spend that cannot be logged does not succeed or use up the approval", (f
   breakLog(db);
   assert.throws(() => store.consume(req.id, req.hash), /log is broken/);
   assert.equal(store.get(req.id)?.consumedAt, undefined);
+});
+
+// Refusals that belong to no request (ADR 0006).
+
+test("refusals are counted per day, place, and reason", (fresh) => {
+  const { store, db, clock } = fresh();
+  store.countRefusal("spend", "wrong_credential");
+  clock.advance(5);
+  store.countRefusal("spend", "wrong_credential");
+  store.countRefusal("mcp", "missing_credential");
+  clock.advance(24 * 60 * 60_000);
+  store.countRefusal("spend", "wrong_credential");
+  assert.deepEqual(db.all("SELECT day, place, reason, count, last_at - first_at AS ms FROM refusals ORDER BY day, place").map((r) => ({ ...r as object })), [
+    { day: "1970-01-01", place: "mcp", reason: "missing_credential", count: 1, ms: 0 },
+    { day: "1970-01-01", place: "spend", reason: "wrong_credential", count: 2, ms: 5 },
+    { day: "1970-01-02", place: "spend", reason: "wrong_credential", count: 1, ms: 0 },
+  ]);
+});
+
+test("a refusal count can only go up by one, even with direct SQL", (fresh) => {
+  const { store, db, clock } = fresh();
+  store.countRefusal("spend", "wrong_credential");
+  store.countRefusal("spend", "wrong_credential");
+  for (const change of ["count = 1", "count = 2", "count = 9", "count = 3, day = 'x'", "count = 3, place = 'x'",
+    "count = 3, reason = 'x'", "count = 3, first_at = 0", "count = 3, last_at = 0"]) {
+    assert.throws(() => db.all(`UPDATE refusals SET ${change}`), /only go up/, change);
+  }
+  assert.throws(() => db.all("DELETE FROM refusals"), /cannot be deleted/);
+  // Replacing a row fires no UPDATE or DELETE trigger, so it needs its own.
+  const [row] = db.all<{ day: string; first_at: number; last_at: number }>("SELECT day, first_at, last_at FROM refusals");
+  for (const [count, first, last] of [[1, row.first_at, row.last_at], [2, row.first_at, row.last_at], [9, row.first_at, row.last_at],
+    [3, 0, row.last_at], [3, row.first_at, 0]]) {
+    assert.throws(() => db.all("INSERT OR REPLACE INTO refusals (day, place, reason, count, first_at, last_at) VALUES (?, 'spend', 'wrong_credential', ?, ?, ?)",
+      row.day, count, first, last), /only go up/, `replace with ${count}, ${first}, ${last}`);
+  }
+  // A clock that steps back must not stop the count.
+  clock.advance(-10);
+  store.countRefusal("spend", "wrong_credential");
+  assert.equal(db.all<{ count: number }>("SELECT count FROM refusals")[0].count, 3);
 });

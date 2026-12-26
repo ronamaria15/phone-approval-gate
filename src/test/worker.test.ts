@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ApprovalRequest } from "../approvals.js";
 import { decisionUrl } from "../notify.js";
-import { SECRET, simulate } from "./simulator.js";
+import { CONFIG, REQUEST_CREDENTIAL, SECRET, SPEND_CREDENTIAL, simulate } from "./simulator.js";
 
 const action = { type: "merge_pr", target: "o/r#1", params: {}, summary: "merge" };
 
@@ -14,7 +14,7 @@ const link = (request: ApprovalRequest, decision: "approved" | "denied", secret 
   decisionUrl({ server: "", topic: "", publicBaseUrl: "https://gate.example", secret }, request, decision);
 
 function start(t: TestContext, worker: "test" | "deployed", bindings?: Record<string, string>, dataDir?: string) {
-  const { mf, callObject } = simulate(worker, bindings, dataDir);
+  const { mf, callObject } = simulate(worker, { bindings, dataDir });
   t.after(() => mf.dispose());
   return {
     mf,
@@ -65,9 +65,9 @@ test("the Worker stores a signed decision, and refuses and logs a forged one", a
   assert.deepEqual(await again.sql(state), approved);
 });
 
-test("the deployed Worker answers nothing except a decision", async (t) => {
+test("the deployed Worker answers nothing at any other address", async (t) => {
   const { press, callObject } = start(t, "deployed");
-  for (const path of ["/", "/create", "/check", "/consume", "/mcp", "/decide/", "/test/create", "/test/sql", "/test/case"]) {
+  for (const path of ["/", "/create", "/check", "/consume", "/mcp/", "/spend/", "/decide/", "/test/create", "/test/sql", "/test/case"]) {
     for (const method of ["GET", "POST"]) {
       assert.equal(await press(`https://gate.example${path}`, method), 404, `${method} ${path}`);
     }
@@ -79,29 +79,74 @@ test("the deployed Worker answers nothing except a decision", async (t) => {
   }
 });
 
-const badSecrets: [string, Record<string, string>][] = [
-  ["missing", {}],
-  ["empty", { WEBHOOK_SECRET: "" }],
-  ["one character too short", { WEBHOOK_SECRET: SECRET.slice(1) }],
+// The other tests use a bundle with extra calls. This one checks that asking
+// and spending also work in the exact file that will be deployed.
+test("the deployed Worker offers its tools and answers a spend", async (t) => {
+  const { mf } = start(t, "deployed");
+  const post = async (path: string, credential: string, body: unknown) => (await mf.dispatchFetch(`https://gate.example${path}`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${credential}`, "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
+    body: JSON.stringify(body),
+  })).json() as Promise<any>;
+  const { result } = await post("/mcp", REQUEST_CREDENTIAL, { jsonrpc: "2.0", id: 1, method: "tools/list" });
+  assert.deepEqual(result.tools.map((tool: { name: string }) => tool.name), ["request_approval", "check_approval"]);
+  assert.deepEqual(await post("/spend", SPEND_CREDENTIAL, { request_id: "nope", hash: "x" }), { result: "refused", reason: "not_found" });
+});
+
+const without = (name: string) => Object.fromEntries(Object.entries(CONFIG).filter(([key]) => key !== name));
+const badConfigs: [string, Record<string, string>, string][] = [
+  ...["WEBHOOK_SECRET", "REQUEST_CREDENTIAL", "SPEND_CREDENTIAL", "NTFY_TOPIC"].flatMap((name): [string, Record<string, string>, string][] => [
+    [`${name} is missing`, without(name), name],
+    [`${name} is empty`, { ...CONFIG, [name]: "" }, name],
+    [`${name} is one character too short`, { ...CONFIG, [name]: CONFIG[name].slice(1) }, name],
+  ]),
+  ["NTFY_TOKEN is empty", { ...CONFIG, NTFY_TOKEN: "" }, "NTFY_TOKEN"],
+  // A stray newline would make two equal secrets look different.
+  ["a credential ends in a newline", { ...CONFIG, REQUEST_CREDENTIAL: `${SECRET}\n` }, "REQUEST_CREDENTIAL"],
+  // Sharing a value would let an agent spend, or sign its own approval.
+  ["both credentials are the same", { ...CONFIG, SPEND_CREDENTIAL: CONFIG.REQUEST_CREDENTIAL }, "different"],
+  ["the request credential is the signing key", { ...CONFIG, REQUEST_CREDENTIAL: SECRET }, "different"],
+  ["the spend credential is the signing key", { ...CONFIG, SPEND_CREDENTIAL: SECRET }, "different"],
+  ["the request credential is the ntfy topic", { ...CONFIG, NTFY_TOPIC: CONFIG.REQUEST_CREDENTIAL }, "different"],
+  ["the spend credential is the ntfy token", { ...CONFIG, NTFY_TOKEN: CONFIG.SPEND_CREDENTIAL }, "different"],
+  ["PUBLIC_BASE_URL is missing", without("PUBLIC_BASE_URL"), "PUBLIC_BASE_URL"],
+  ["PUBLIC_BASE_URL is not HTTPS", { ...CONFIG, PUBLIC_BASE_URL: "http://gate.example" }, "PUBLIC_BASE_URL"],
+  ["NTFY_SERVER is not HTTPS", { ...CONFIG, NTFY_SERVER: "http://ntfy.example" }, "NTFY_SERVER"],
 ];
-for (const [name, bindings] of badSecrets) {
-  test(`the Worker refuses everything when WEBHOOK_SECRET is ${name}`, async (t) => {
-    const dir = mkdtempSync(join(tmpdir(), "worker-test-"));
-    t.after(() => rmSync(dir, { recursive: true, force: true }));
-    const good = start(t, "test", undefined, dir);
-    const request = await good.create();
-    await good.mf.dispose();
 
-    // The attack: a weak or empty key can be guessed, so sign with it.
-    const url = link(request, "approved", bindings.WEBHOOK_SECRET ?? "");
-    const bad = start(t, "test", bindings, dir);
-    assert.equal(await bad.press(url), 503);
-    assert.equal(await bad.press("https://gate.example/"), 503);
-    // The object refuses as well, in case something other than the Worker calls it.
-    await assert.rejects(bad.callObject(new URL(url).pathname + new URL(url).search), /WEBHOOK_SECRET/);
-    await bad.mf.dispose();
+test("the Worker refuses everything when a secret is missing, weak, or shared", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "worker-test-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const good = start(t, "test", undefined, dir);
+  const request = await good.create();
+  await good.mf.dispose();
 
-    const after = start(t, "test", undefined, dir);
-    assert.deepEqual(await after.sql("SELECT status FROM requests"), [{ status: "pending" }]);
-  });
-}
+  for (const [name, bindings, mentions] of badConfigs) {
+    await t.test(name, async (t) => {
+      // The attack: a weak or empty key can be guessed, so sign with it.
+      const url = link(request, "approved", bindings.WEBHOOK_SECRET ?? "");
+      const bad = start(t, "test", bindings, dir);
+      assert.equal(await bad.press(url), 503);
+      assert.equal(await bad.press("https://gate.example/"), 503);
+      for (const [path, credential] of [["/mcp", bindings.REQUEST_CREDENTIAL], ["/spend", bindings.SPEND_CREDENTIAL]]) {
+        const res = await bad.mf.dispatchFetch(`https://gate.example${path}`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${(credential ?? "").trim()}` },
+          body: "{}",
+        });
+        assert.equal(res.status, 503, path);
+        assert.equal(await res.text(), "gate is not configured");
+      }
+      // The object refuses as well, in case something other than the Worker
+      // calls it. Its error names the setting, and never shows a value.
+      await assert.rejects(bad.callObject(new URL(url).pathname + new URL(url).search), (err: Error) => {
+        assert.match(err.message, new RegExp(mentions));
+        for (const value of Object.values(bindings)) assert.ok(value.length < 30 || !err.message.includes(value));
+        return true;
+      });
+    });
+  }
+
+  const after = start(t, "test", undefined, dir);
+  assert.deepEqual(await after.sql("SELECT status FROM requests"), [{ status: "pending" }]);
+});
