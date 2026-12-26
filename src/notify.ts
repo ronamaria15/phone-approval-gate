@@ -12,7 +12,19 @@ export interface NtfyConfig {
 }
 
 export interface Notifier {
-  notify(request: ApprovalRequest): Promise<boolean>;
+  // Resolves only if the push was accepted. Callers show and log just the
+  // error's name, because its message could hold a secret.
+  notify(request: ApprovalRequest): Promise<void>;
+}
+
+// Says why ntfy refused, for example "ntfy answered 429, code 42908". Uses only
+// the numbers: ntfy's own text could repeat the topic.
+async function refusal(res: Response): Promise<Error> {
+  const body = await res.json().catch(() => null) as { code?: unknown } | null;
+  const reason = `ntfy answered ${res.status}${Number.isInteger(body?.code) ? `, code ${body!.code}` : ""}`;
+  const err = new Error(reason);
+  err.name = reason;
+  return err;
 }
 
 export function decisionUrl(cfg: NtfyConfig, request: ApprovalRequest, decision: "approved" | "denied"): string {
@@ -47,7 +59,7 @@ export class NtfyNotifier implements Notifier {
     private timeoutMs = 10_000,
   ) {}
 
-  async notify(request: ApprovalRequest): Promise<boolean> {
+  async notify(request: ApprovalRequest): Promise<void> {
     const headers: Record<string, string> = { "Content-Type": "application/json" };
     if (this.cfg.token) headers.Authorization = `Bearer ${this.cfg.token}`;
     return withTimeLimit(this.timeoutMs, async (signal) => {
@@ -58,7 +70,7 @@ export class NtfyNotifier implements Notifier {
         redirect: "manual", // the message holds working Approve links, so it goes nowhere else
         signal,
       });
-      return res.ok;
+      if (!res.ok) throw await refusal(res);
     });
   }
 }

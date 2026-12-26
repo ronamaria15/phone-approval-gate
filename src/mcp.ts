@@ -47,14 +47,17 @@ export function createMcpServer(store: ApprovalStore, notifier: Notifier | null,
       // "notification_sent" is true only when this call sent a push. A reused
       // request was already notified by an earlier call.
       let notificationSent = false;
+      let notificationError: string | undefined;
       if (!reused && notifier) {
         try {
-          notificationSent = await notifier.notify(request);
+          await notifier.notify(request);
+          notificationSent = true;
         } catch (err) {
           // Only the kind of error: its message could hold the ntfy token.
-          log(`notification failed for ${request.id}: ${(err as Error).name}`);
+          notificationError = (err as Error).name;
+          log(`notification failed for ${request.id}: ${notificationError}`);
         }
-        store.logEvent(request.id, null, "notified", { ok: notificationSent });
+        store.logEvent(request.id, null, "notified", { ok: notificationSent, reason: notificationError });
       }
       log(`${reused ? "reused" : "requested"} ${request.id} (${type} ${target})`);
 
@@ -68,6 +71,7 @@ export function createMcpServer(store: ApprovalStore, notifier: Notifier | null,
               status: store.effectiveStatus(request),
               reused,
               notification_sent: notificationSent,
+              notification_error: notificationError,
             }),
           },
         ],

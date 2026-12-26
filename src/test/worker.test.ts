@@ -101,6 +101,8 @@ const badConfigs: [string, Record<string, string>, string][] = [
     [`${name} is one character too short`, { ...CONFIG, [name]: CONFIG[name].slice(1) }, name],
   ]),
   ["NTFY_TOKEN is empty", { ...CONFIG, NTFY_TOKEN: "" }, "NTFY_TOKEN"],
+  ["NTFY_TOPIC has a character ntfy refuses", { ...CONFIG, NTFY_TOPIC: `${"t".repeat(32)}!` }, "NTFY_TOPIC"],
+  ["NTFY_TOPIC is longer than ntfy allows", { ...CONFIG, NTFY_TOPIC: "t".repeat(65) }, "NTFY_TOPIC"],
   // A stray newline would make two equal secrets look different.
   ["a credential ends in a newline", { ...CONFIG, REQUEST_CREDENTIAL: `${SECRET}\n` }, "REQUEST_CREDENTIAL"],
   // Sharing a value would let an agent spend, or sign its own approval.

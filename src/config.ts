@@ -39,6 +39,9 @@ export function readConfig(env: WorkerSettings) {
   // Messages to the phone hold working Approve links, so whoever knows the
   // topic can approve. It is a secret like the others.
   const topic = secret("NTFY_TOPIC");
+  if (!/^[-_A-Za-z0-9]{1,64}$/.test(topic)) {
+    throw new Error("NTFY_TOPIC must have only letters, digits, - and _, and at most 64 characters, or ntfy refuses it");
+  }
   const token = env.NTFY_TOKEN === undefined ? undefined : secret("NTFY_TOKEN");
 
   const all = [webhookSecret, requestCredential, spendCredential, topic, token];
