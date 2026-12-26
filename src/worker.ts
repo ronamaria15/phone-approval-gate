@@ -6,6 +6,8 @@ import { readConfig, type WorkerSettings } from "./config.js";
 import { openDurableDatabase, type DurableStorage } from "./durable-db.js";
 import { createMcpServer } from "./mcp.js";
 import { NtfyNotifier } from "./notify.js";
+import { TRIAL_TIMES, TrialAlert, isTrialPath, trialResponse } from "./trial.js";
+import { TRIAL_FILES } from "./trial-page.js";
 import { handleDecision } from "./webhook.js";
 
 export { AttackCheck } from "./attack-check.js"; // Cloudflare needs both classes here
@@ -63,6 +65,10 @@ const bearer = (request: Request) => /^Bearer +(\S+)$/i.exec(request.headers.get
 const SpendBody = z.object({ request_id: z.string(), hash: z.string(), command_only: z.literal(true).optional() });
 const refused = (status: number, reason: string) => Response.json({ result: "refused", reason }, { status });
 
+// Which of the gate's doors an address belongs to. The refusals are counted by it.
+const placeOf = (pathname: string) =>
+  pathname === "/mcp" ? "mcp" : pathname === "/spend" ? "spend" : isTrialPath(pathname) ? "trial" : "decide";
+
 const commitOf = (env: Env) => env.GATE_COMMIT || "unknown";
 
 // The Durable Object: the only copy of the requests and the audit log. It is
@@ -72,29 +78,28 @@ export class Gate {
   private config: ReturnType<typeof readConfig>;
   private ownerId: string;
   private commit: string;
+  private trialAlert: TrialAlert;
+  protected trialTimes = TRIAL_TIMES; // the tests use shorter ones
 
-  constructor(state: { storage: DurableStorage }, env: Env) {
+  constructor(state: { storage: DurableStorage; waitUntil(work: Promise<unknown>): void }, env: Env) {
     // The Worker checks this too. The object must not rely on its caller.
     this.config = readConfig(env);
     this.ownerId = env.OWNER_ID ?? "owner";
     this.commit = commitOf(env);
     this.store = new ApprovalStore(openDurableDatabase(state.storage, this.ownerId, env.OWNER_NAME ?? "Owner"));
+    this.trialAlert = new TrialAlert((work) => state.waitUntil(work));
   }
 
   async fetch(request: Request): Promise<Response> {
     const { protocol, pathname, searchParams } = new URL(request.url);
     // The constructor has opened the database, so answering at all is the news.
     if (pathname === "/health") return new Response(this.commit);
-    const { webhookSecret, requestCredential, spendCredential } = this.config;
-    if (protocol !== "https:") {
-      return this.refuseInsecure(request, pathname === "/mcp" ? "mcp" : pathname === "/spend" ? "spend" : "decide");
-    }
-    if (pathname === "/mcp" || pathname === "/spend") {
-      const mcp = pathname === "/mcp";
-      const place = mcp ? "mcp" : "spend";
-      const no = mcp
-        ? this.refuseCaller(request, place, requestCredential, spendCredential)
-        : this.refuseCaller(request, place, spendCredential, requestCredential);
+    const { webhookSecret, requestCredential, spendCredential, ownerCredential } = this.config;
+    const place = placeOf(pathname);
+    if (place === "trial" && ownerCredential === undefined) return new Response("not found", { status: 404 });
+    if (protocol !== "https:") return this.refuseInsecure(request, place);
+    if (place !== "decide") {
+      const no = this.refuseCaller(request, place, { mcp: requestCredential, spend: spendCredential, trial: ownerCredential! }[place]);
       if (no) return no;
       const body = await readBody(request);
       if ("problem" in body) {
@@ -103,7 +108,13 @@ export class Gate {
           ? new Response("request is too large", { status: 413 })
           : new Response("could not read the request", { status: 400 });
       }
-      return mcp ? this.mcp(request, body.text) : this.spend(body.text);
+      if (place === "mcp") return this.mcp(request, body.text);
+      if (place === "spend") return this.spend(body.text);
+      if (pathname === "/trial/result") return this.trialAlert.last();
+      if (pathname === "/trial/send") {
+        return this.trialAlert.send(body.text, this.trialTimes, (reason) => this.store.countRefusal(place, reason));
+      }
+      return new Response("not found", { status: 404 });
     }
     const { status, message } = handleDecision(this.store, webhookSecret, searchParams, this.ownerId);
     // 400 and 403 mean there was no valid signature. Anyone who has one is
@@ -120,12 +131,16 @@ export class Gate {
       : new Response(message, { status, headers });
   }
 
+  // Whether this is any caller's working credential, whichever door it opens.
+  private isCredential(given: string): boolean {
+    const { requestCredential, spendCredential, ownerCredential } = this.config;
+    return [requestCredential, spendCredential, ownerCredential].some((known) => known !== undefined && same(given, known));
+  }
+
   // Anyone on the way can read what is sent without HTTPS. If that included a
   // working credential, the log says so, because the owner must replace it.
   private refuseInsecure(request: Request, place: string): Response {
-    const given = bearer(request);
-    const exposed = same(given, this.config.requestCredential) || same(given, this.config.spendCredential);
-    this.store.countRefusal(place, exposed ? "exposed_credential" : "not_https");
+    this.store.countRefusal(place, this.isCredential(bearer(request)) ? "exposed_credential" : "not_https");
     // A decision names its request in the address, so the request's log says so.
     const id = place === "decide" ? new URL(request.url).searchParams.get("request") : null;
     if (id) this.store.noteRefusal(id, "rejected", "not_https");
@@ -134,11 +149,11 @@ export class Gate {
 
   // Runs before anything in the request body is read. The caller always gets
   // the same answer; only the log says what was wrong.
-  private refuseCaller(request: Request, place: string, expected: string, other: string): Response | null {
+  private refuseCaller(request: Request, place: string, expected: string): Response | null {
     const given = bearer(request);
     if (!same(given, expected)) {
       this.store.countRefusal(place,
-        !request.headers.has("Authorization") ? "missing_credential" : same(given, other) ? "other_credential" : "wrong_credential");
+        !request.headers.has("Authorization") ? "missing_credential" : this.isCredential(given) ? "other_credential" : "wrong_credential");
       return this.refuseStranger(place, "missing or wrong credential", 401, { "WWW-Authenticate": "Bearer" });
     }
     if (request.method === "POST") return null;
@@ -233,6 +248,21 @@ function configOf(env: Env): ReturnType<typeof readConfig> | null {
   }
 }
 
+// The trial page (ADR 0010). Its files hold nothing secret, so anyone may read
+// them. Everything else, and anything without HTTPS, goes to the object, which
+// checks the credential and counts refusals.
+async function trial(request: Request, env: Env): Promise<Response> {
+  const { protocol, pathname } = new URL(request.url);
+  const file = TRIAL_FILES[pathname];
+  if (file && protocol === "https:") {
+    return request.method === "GET"
+      ? trialResponse(file.text, { headers: { "Content-Type": file.type } })
+      : trialResponse("not found", { status: 404 });
+  }
+  const answer = await env.GATE.get(env.GATE.idFromName("gate")).fetch(request);
+  return trialResponse(answer.body, answer);
+}
+
 // The Worker: what the internet reaches. It passes on the known addresses, and
 // the object above checks for HTTPS and the signature or credential, because
 // only the object can log a refusal.
@@ -243,7 +273,9 @@ export default {
     if (request.method === "GET" && pathname === "/health") return health(env, request.url);
     if (request.method === "GET" && pathname === "/attack-check") return attackCheck(env);
 
-    if (!configOf(env)) return new Response("gate is not configured", { status: 503 });
+    const config = configOf(env);
+    if (!config) return new Response("gate is not configured", { status: 503 });
+    if (isTrialPath(pathname) && config.ownerCredential !== undefined) return trial(request, env);
     if (!PATHS.includes(pathname) || (pathname === "/decide" && request.method !== "POST")) {
       return new Response("not found", { status: 404 });
     }

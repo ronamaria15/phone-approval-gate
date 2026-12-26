@@ -111,6 +111,11 @@ const badConfigs: [string, Record<string, string>, string][] = [
   ["the spend credential is the signing key", { ...CONFIG, SPEND_CREDENTIAL: SECRET }, "different"],
   ["the request credential is the ntfy topic", { ...CONFIG, NTFY_TOPIC: CONFIG.REQUEST_CREDENTIAL }, "different"],
   ["the spend credential is the ntfy token", { ...CONFIG, NTFY_TOKEN: CONFIG.SPEND_CREDENTIAL }, "different"],
+  // Whoever has OWNER_CREDENTIAL will be able to approve, so nobody else's secret may open it.
+  ["OWNER_CREDENTIAL is empty", { ...CONFIG, OWNER_CREDENTIAL: "" }, "OWNER_CREDENTIAL"],
+  ["OWNER_CREDENTIAL is one character too short", { ...CONFIG, OWNER_CREDENTIAL: "o".repeat(31) }, "OWNER_CREDENTIAL"],
+  ...["WEBHOOK_SECRET", "REQUEST_CREDENTIAL", "SPEND_CREDENTIAL", "NTFY_TOPIC", "NTFY_TOKEN"].map((name): [string, Record<string, string>, string] =>
+    [`OWNER_CREDENTIAL is the same as ${name}`, { ...CONFIG, OWNER_CREDENTIAL: CONFIG[name] }, "different"]),
   ["PUBLIC_BASE_URL is missing", without("PUBLIC_BASE_URL"), "PUBLIC_BASE_URL"],
   ["PUBLIC_BASE_URL is not HTTPS", { ...CONFIG, PUBLIC_BASE_URL: "http://gate.example" }, "PUBLIC_BASE_URL"],
   ["NTFY_SERVER is not HTTPS", { ...CONFIG, NTFY_SERVER: "http://ntfy.example" }, "NTFY_SERVER"],
@@ -130,6 +135,9 @@ test("the Worker refuses everything when a secret is missing, weak, or shared", 
       const bad = start(t, "test", bindings, dir);
       assert.equal(await bad.press(url), 503);
       assert.equal(await bad.press("https://gate.example/"), 503);
+      assert.equal(await bad.press("https://gate.example/trial", "GET"), 503);
+      const health = await bad.mf.dispatchFetch("https://gate.example/health");
+      assert.equal((await health.json() as { status: string }).status, "not configured");
       for (const [path, credential] of [["/mcp", bindings.REQUEST_CREDENTIAL], ["/spend", bindings.SPEND_CREDENTIAL]]) {
         const res = await bad.mf.dispatchFetch(`https://gate.example${path}`, {
           method: "POST",

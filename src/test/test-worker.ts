@@ -9,7 +9,9 @@ import { OWNER, storeCases, testClock } from "./store-cases.js";
 export { AttackCheck, default } from "../worker.js";
 
 export class Gate extends DeployedGate {
-  constructor(private testState: { storage: DurableStorage }, env: Env) {
+  protected trialTimes = { delay: 300, limit: 1000, keep: 3000 };
+
+  constructor(private testState: { storage: DurableStorage; waitUntil(work: Promise<unknown>): void }, env: Env) {
     super(testState, env);
   }
 

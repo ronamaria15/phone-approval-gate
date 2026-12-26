@@ -1,6 +1,6 @@
 # 0009: Alert the phone through Chrome, and approve on the gate's own page
 
-- **Status:** Accepted when the owner merges this, but it depends on a trial (task 2.5b). Nothing is built yet.
+- **Status:** Accepted when the owner merges this, but it depends on a trial (task 2.5b). Only the trial is built (ADR 0010).
 - **Date:** 2026-12-26
 
 ## Context

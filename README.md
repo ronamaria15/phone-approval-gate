@@ -55,8 +55,9 @@ Ordered from what we'll build first to what we're aiming for.
 - **Phase 1, step 2 (done in code, not yet tested on a real phone):** ntfy notifications with Approve and Deny buttons, a signed webhook that records the decision, and idempotency keys for retries (ADR 0002).
 - **Phase 1, step 3 (done in code):** SQLite persistence, an append-only audit log, and a `users` table so every decision names its approver (ADR 0003).
 - **Phase 1, step 4 (done in code):** single-use approvals and an executor that runs an action only with a valid, unused approval (ADR 0004).
-- **Phase 2, hosting (in progress):** the same rules now also run on a Cloudflare Worker that stores requests and decisions in a Durable Object (ADR 0005). Remote agents can ask and check over HTTPS, and a remote executor can spend an approval (ADR 0006). Floods and oversized requests are limited (ADR 0007). Each merge deploys it once the tests pass, and a health check reports a bad deploy (ADR 0008). It is tested in Cloudflare's local simulator. The owner still has to connect Cloudflare, following [docs/SETUP.md](docs/SETUP.md).
-- **Next:** the owner's setup and a test on a real phone, then the first real gated action from a GitHub Action.
+- **Phase 2, hosting (in progress):** the same rules now also run on a Cloudflare Worker that stores requests and decisions in a Durable Object (ADR 0005). Remote agents can ask and check over HTTPS, and a remote executor can spend an approval (ADR 0006). Floods and oversized requests are limited (ADR 0007). Each merge deploys it once the tests pass, and a health check reports a bad deploy (ADR 0008). It is tested in Cloudflare's local simulator, and the owner has connected Cloudflare, following [docs/SETUP.md](docs/SETUP.md).
+- **Phase 2, alerts through Chrome (trial):** ntfy refused alerts from Cloudflare, so ADR 0009 plans to send them through Chrome. A trial page sends one fixed test alert (ADR 0010).
+- **Next:** the owner tries that alert on a real phone. If it arrives, real alerts through Chrome follow, then the first real gated action from a GitHub Action.
 
 ## Running a gated action
 
@@ -94,7 +95,7 @@ Without `NTFY_TOPIC`, approvals are still created, but no phone notification is 
 
 ## The Cloudflare Worker
 
-`src/worker.ts` is the hosted version of the gate. It answers five addresses and nothing else:
+`src/worker.ts` is the hosted version of the gate. It answers these addresses and nothing else:
 
 | Address | Who calls it | What it needs |
 |---|---|---|
@@ -103,6 +104,8 @@ Without `NTFY_TOPIC`, approvals are still created, but no phone notification is 
 | `POST /decide` | The phone's buttons | The signature in the link |
 | `GET /health` | The health check, or you in a browser | Nothing. It says whether the gate works, whether it was opened at its own `PUBLIC_BASE_URL`, and which commit is running |
 | `GET /attack-check` | The same | Nothing. It shows the result of fixed attacks on a separate test database |
+| `GET /trial`, `/trial.js`, `/trial-worker.js` | You, in Chrome on the phone | Nothing to open them. They exist only while `OWNER_CREDENTIAL` is set |
+| `POST /trial/send`, `/trial/result` | That page, to send one fixed test alert and to ask what happened to it | `Authorization: Bearer <OWNER_CREDENTIAL>` |
 
 A successful spend answers 200 with `{"result": "consumed", "action": {...}}`. A refusal answers `{"result": "refused", "reason": "..."}` with status 409, or 400 if the request makes no sense. A missing or wrong credential always gets the same 401.
 
@@ -126,13 +129,14 @@ The rules are not written twice. `ApprovalStore` talks to a small interface in `
 | `WEBHOOK_SECRET` | yes | Signs the Approve and Deny links |
 | `REQUEST_CREDENTIAL` | yes | Lets an agent ask and check |
 | `SPEND_CREDENTIAL` | yes | Lets an executor spend an approval |
+| `OWNER_CREDENTIAL` | no | Lets the owner send the test alert. Without it, only the trial page is closed. Never give it to Claude |
 | `NTFY_TOPIC` | yes | The topic your phone subscribes to. ntfy allows letters, digits, `-`, and `_`, up to 64 characters |
 | `PUBLIC_BASE_URL` | yes | The Worker's own `https://` address, with nothing after the host |
 | `NTFY_TOKEN` | no | Access token for ntfy |
 | `NTFY_SERVER` | no | Defaults to `https://ntfy.sh`. Must be `https://` |
 | `OWNER_ID`, `OWNER_NAME` | no | As in the table above |
 
-The first four, and `NTFY_TOKEN` if set, must each be at least 32 characters with no spaces, and all different. `openssl rand -hex 32` makes a good one; run it once for each. If anything is missing, weak, or shared, the Worker refuses everything with status 503 (`/health` says `not configured`), and its log names the setting without showing the value.
+The credentials, `WEBHOOK_SECRET`, `NTFY_TOPIC`, and `NTFY_TOKEN` if set, must each be at least 32 characters with no spaces, and all different. `openssl rand -hex 32` makes a good one; run it once for each. If anything is missing, weak, or shared, the Worker refuses everything with status 503 (`/health` says `not configured`), and its log names the setting without showing the value.
 
 ### Connecting Claude
 
@@ -158,7 +162,7 @@ Refusals that belong to a request are in the `events` table with everything else
 SELECT * FROM refusals ORDER BY day DESC;
 ```
 
-If you see `exposed_credential`, replace that credential: a working one was sent without HTTPS, where others could read it. A row with the reason `other_credential` deserves a look: someone used the agent's credential to spend, or the executor's to ask.
+If you see `exposed_credential`, replace that credential: a working one was sent without HTTPS, where others could read it. A row with the reason `other_credential` deserves a look: someone used one of the credentials at an address that another one opens, such as the agent's to spend.
 
 ## Running the tests
 
