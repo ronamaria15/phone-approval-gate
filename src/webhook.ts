@@ -22,7 +22,7 @@ export function handleDecision(
   const sig = params.get("sig") ?? "";
   const reject = (status: number, message: string): DecisionResult => {
     if (store.get(requestId)) {
-      store.logEvent(requestId, null, "rejected", { reason: message });
+      store.refuseRequest(requestId, "decide", "rejected", message);
     } else {
       store.countRefusal("decide", message.replaceAll(" ", "_"));
     }

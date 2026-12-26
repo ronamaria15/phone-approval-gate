@@ -17,6 +17,30 @@ export interface Env extends WorkerSettings {
 // The only addresses the gate answers.
 const PATHS = ["/decide", "/mcp", "/spend"];
 
+// The largest body the gate reads. The largest action the phone can show needs
+// about 8 KB, even with every character written as an escape (ADR 0007).
+const MAX_BODY_BYTES = 32 * 1024;
+
+// Reads the body in pieces and stops at the limit, whatever length the caller
+// claimed. Null means too large.
+async function readBody(request: Request): Promise<string | null> {
+  const decoder = new TextDecoder();
+  let text = "";
+  let size = 0;
+  if (request.body) {
+    const reader = request.body.getReader();
+    for (let part = await reader.read(); !part.done; part = await reader.read()) {
+      size += part.value.byteLength;
+      if (size > MAX_BODY_BYTES) {
+        reader.cancel().catch(() => {}); // the answer does not wait for this
+        return null;
+      }
+      text += decoder.decode(part.value, { stream: true });
+    }
+  }
+  return text + decoder.decode();
+}
+
 // Compares digests, so the time taken says nothing about how close a guess was.
 const digest = (text: string) => createHash("sha256").update(text).digest();
 const same = (a: string, b: string) => timingSafeEqual(digest(a), digest(b));
@@ -46,14 +70,33 @@ export class Gate {
     if (protocol !== "https:") {
       return this.refuseInsecure(request, pathname === "/mcp" ? "mcp" : pathname === "/spend" ? "spend" : "decide");
     }
-    if (pathname === "/mcp") {
-      return this.refuseCaller(request, "mcp", requestCredential, spendCredential) ?? this.mcp(request);
-    }
-    if (pathname === "/spend") {
-      return this.refuseCaller(request, "spend", spendCredential, requestCredential) ?? this.spend(request);
+    if (pathname === "/mcp" || pathname === "/spend") {
+      const mcp = pathname === "/mcp";
+      const place = mcp ? "mcp" : "spend";
+      const no = mcp
+        ? this.refuseCaller(request, place, requestCredential, spendCredential)
+        : this.refuseCaller(request, place, spendCredential, requestCredential);
+      if (no) return no;
+      const body = await readBody(request);
+      if (body === null) {
+        this.store.countRefusal(place, "too_large");
+        return new Response("request is too large", { status: 413 });
+      }
+      return mcp ? this.mcp(request, body) : this.spend(body);
     }
     const { status, message } = handleDecision(this.store, webhookSecret, searchParams, this.ownerId);
-    return new Response(message, { status });
+    // 400 and 403 mean there was no valid signature. Anyone who has one is
+    // always told what happened.
+    return status === 400 || status === 403 ? this.refuseStranger("decide", message, status) : new Response(message, { status });
+  }
+
+  // The answer to a caller who proved nothing. After too many in a day they all
+  // get 429. A good credential or signature never comes here, so a stranger's
+  // flood cannot lock out the owner, the agent, or the executor (ADR 0007).
+  private refuseStranger(place: string, message: string, status: number, headers?: Record<string, string>): Response {
+    return this.store.isFlooded(place)
+      ? new Response("too many refused requests", { status: 429 })
+      : new Response(message, { status, headers });
   }
 
   // Anyone on the way can read what is sent without HTTPS. If that included a
@@ -62,7 +105,7 @@ export class Gate {
     const given = bearer(request);
     const exposed = same(given, this.config.requestCredential) || same(given, this.config.spendCredential);
     this.store.countRefusal(place, exposed ? "exposed_credential" : "not_https");
-    return new Response("use HTTPS", { status: 403 });
+    return this.refuseStranger(place, "use HTTPS", 403);
   }
 
   // Runs before anything in the request body is read. The caller always gets
@@ -72,7 +115,7 @@ export class Gate {
     if (!same(given, expected)) {
       this.store.countRefusal(place,
         !request.headers.has("Authorization") ? "missing_credential" : same(given, other) ? "other_credential" : "wrong_credential");
-      return new Response("missing or wrong credential", { status: 401, headers: { "WWW-Authenticate": "Bearer" } });
+      return this.refuseStranger(place, "missing or wrong credential", 401, { "WWW-Authenticate": "Bearer" });
     }
     if (request.method === "POST") return null;
     this.store.countRefusal(place, "wrong_method");
@@ -81,17 +124,23 @@ export class Gate {
 
   // Each request gets its own MCP server, because the gate keeps its state in
   // the database and not in a session.
-  private async mcp(request: Request): Promise<Response> {
+  private async mcp(request: Request, body: string): Promise<Response> {
     const server = createMcpServer(this.store, new NtfyNotifier(this.config.ntfy), console.error);
     const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     await server.connect(transport);
-    return transport.handleRequest(request);
+    return transport.handleRequest(new Request(request.url, { method: "POST", headers: request.headers, body }));
   }
 
   // Spends an approval and hands over the approved action in the same answer,
   // so the executor runs what was approved and not what someone told it.
-  private async spend(request: Request): Promise<Response> {
-    const body = SpendBody.safeParse(await request.json().catch(() => null));
+  private spend(text: string): Response {
+    let json: unknown;
+    try {
+      json = JSON.parse(text);
+    } catch {
+      json = null;
+    }
+    const body = SpendBody.safeParse(json);
     if (!body.success) {
       this.store.countRefusal("spend", "bad_request");
       return refused(400, "bad_request");

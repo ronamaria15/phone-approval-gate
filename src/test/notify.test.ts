@@ -85,8 +85,11 @@ test("hidden and look-alike characters in a command are shown as escapes", () =>
   assert.equal(buildNtfyMessage(cfg, req).message.split("\n")[0], 'echo "a\\nb" "x\\u202ey" ""');
 });
 
+// Far enough apart that the limit on new requests (ADR 0007) stays out of the way.
+const DAY = 24 * 60 * 60_000;
+
 test("every field the executor receives can be read back exactly from the phone, for both kinds of action", () => {
-  const { store } = fresh();
+  const { store, clock } = fresh();
   // Each one is lost or misread if shown as it is: hidden and reversing
   // characters, repeated spaces, a fake line, a fake escape, a look-alike.
   const tricky = ["\u202e", "\u200b", "a  b ", "x\nTarget: \"safe\"", "\\u202e", '"', "\u043e", "\x7f", "\u{1f600}", ""];
@@ -94,6 +97,7 @@ test("every field the executor receives can be read back exactly from the phone,
     for (const field of ["type", "target", "summary"] as const) {
       for (const text of tricky) {
         const asked: Action = { type: "run", target: "o/r#1", summary: "s", params, [field]: text };
+        clock.advance(DAY);
         const { message } = buildNtfyMessage(cfg, store.create(asked, 60_000));
         assert.match(message, /^[\x20-\x7e\n]*$/);
         const shown = (label: string) => {
@@ -118,10 +122,11 @@ test("text after a long target is shown or refused, never cut", () => {
 });
 
 test("the longest action the gate accepts stays within ntfy's limits", () => {
-  const { store } = fresh();
+  const { store, clock } = fresh();
   // Fills one field with a character until the gate refuses one more.
   const longest = (make: (text: string) => Action, char: string) => {
     for (let n = 1; n <= 2000; n++) {
+      clock.advance(DAY);
       try { store.create(make(char.repeat(n)), 60_000); } catch { return make(char.repeat(n - 1)); }
     }
     throw new Error("the gate accepted a field of 2000 characters");

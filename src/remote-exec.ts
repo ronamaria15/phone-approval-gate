@@ -50,6 +50,7 @@ export async function runRemotely(opts: {
   }
 
   if (status === 401) return no("credential_refused");
+  if (status === 429) return no("rate_limited");
   let body: unknown;
   try {
     body = JSON.parse(text);

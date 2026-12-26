@@ -55,8 +55,8 @@ Ordered from what we'll build first to what we're aiming for.
 - **Phase 1, step 2 (done in code, not yet tested on a real phone):** ntfy notifications with Approve and Deny buttons, a signed webhook that records the decision, and idempotency keys for retries (ADR 0002).
 - **Phase 1, step 3 (done in code):** SQLite persistence, an append-only audit log, and a `users` table so every decision names its approver (ADR 0003).
 - **Phase 1, step 4 (done in code):** single-use approvals and an executor that runs an action only with a valid, unused approval (ADR 0004).
-- **Phase 2, hosting (in progress):** the same rules now also run on a Cloudflare Worker that stores requests and decisions in a Durable Object (ADR 0005). Remote agents can ask and check over HTTPS, and a remote executor can spend an approval (ADR 0006). It is tested in Cloudflare's local simulator and not deployed yet.
-- **Next:** limits against abuse, then deployment, so the phone buttons work from anywhere, then the first real gated action from a GitHub Action.
+- **Phase 2, hosting (in progress):** the same rules now also run on a Cloudflare Worker that stores requests and decisions in a Durable Object (ADR 0005). Remote agents can ask and check over HTTPS, and a remote executor can spend an approval (ADR 0006). Floods and oversized requests are limited (ADR 0007). It is tested in Cloudflare's local simulator and not deployed yet.
+- **Next:** deployment, so the phone buttons work from anywhere, then the first real gated action from a GitHub Action.
 
 ## Running a gated action
 
@@ -104,6 +104,17 @@ Without `NTFY_TOPIC`, approvals are still created, but no phone notification is 
 
 A successful spend answers 200 with `{"result": "consumed", "action": {...}}`. A refusal answers `{"result": "refused", "reason": "..."}` with status 409, or 400 if the request makes no sense. A missing or wrong credential always gets the same 401.
 
+### Limits
+
+| Limit | What happens past it |
+|---|---|
+| 5 new requests in any hour, and 20 in any 24 hours | `request_approval` returns an error, and the phone stays quiet |
+| 1200 audit events in an hour, mostly checks | `check_approval` answers `rate_limited`. New requests, decisions, and spends still work |
+| 32 KB for each request body | 413 |
+| 100 refused callers a day at each address | Callers without a valid credential or signature get 429 |
+
+A valid credential or button link always gets through a stranger's flood, until Cloudflare's own daily limit is reached. The gate then stops, and nothing runs. The first two limits also apply to the local server. ADR 0007 explains the sizes.
+
 The rules are not written twice. `ApprovalStore` talks to a small interface in `src/database.ts`, and each kind of storage has an adapter: `src/db.ts` for a SQLite file and `src/durable-db.ts` for the Durable Object. The same test cases, attacks included, run on both.
 
 ### Worker settings
@@ -127,7 +138,7 @@ Add a custom connector with the address `https://<your worker>/mcp` and a reques
 
 ### Finding refused callers
 
-Refusals that belong to a request are in the `events` table with everything else. Those that belong to no request, such as a missing or wrong credential or a forged link for an unknown request, are counted in the `refusals` table, one row per day, place, and reason. ADR 0006 lists the reasons and the few things that are not counted. In Cloudflare's Data Studio, open the object named `gate` and run:
+Refusals that belong to a request are in the `events` table with everything else. Those that belong to no request, such as a missing or wrong credential or a forged link for an unknown request, are counted in the `refusals` table, one row per day, place, and reason. ADR 0006 lists the reasons and the few things that are not counted. After 100 in a day, a reason continues in blocks: a count of 3 on `wrong_credential_x100` means up to 300 more. A reason that starts with `known_request_` is about a real request, and its first 100 a day are also in `events` (ADR 0007). In Cloudflare's Data Studio, open the object named `gate` and run:
 
 ```sql
 SELECT * FROM refusals ORDER BY day DESC;

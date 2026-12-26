@@ -65,6 +65,7 @@ test("a remote executor runs nothing on a refusal or an unclear answer", async (
     ["already spent", reply(409, { result: "refused", reason: "already_consumed" }), "already_consumed"],
     ["no command", reply(409, { result: "refused", reason: "no_command" }), "no_command"],
     ["wrong credential", reply(401, "missing or wrong credential"), "credential_refused"],
+    ["too many refused callers", reply(429, "too many refused requests"), "rate_limited"],
     ["a different action than the hash", reply(200, { ...good, action: evil }), "unclear_answer"],
     ["refused, with an action attached", reply(200, { ...good, result: "refused" }), "unclear_answer"],
     ["spent, with an error status", reply(500, good), "unclear_answer"],
