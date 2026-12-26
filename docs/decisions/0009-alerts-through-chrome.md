@@ -19,7 +19,7 @@ The gate sends a **web push** to Chrome on the owner's phone. The alert only say
 
 ### Approving
 
-1. **Approve is on the page, not on the alert.** Android may cut off an alert's text, and we found no official figure for how much it shows. A long command could hide its harmful part. The page shows exactly what `describeAction` gives, with the buttons after the full text. This costs one more tap, but a tap on the alert itself approves nothing.
+1. **Approve is on the page, not on the alert.** Android may cut off an alert's text, and we found no official figure for how much it shows. A long command could hide its harmful part. The page shows exactly what `describeAction` gives for the stored request, then the agent's summary, labelled as today, and then the buttons. Only a valid signature can fetch that text. This costs one more tap, but a tap on the alert itself approves nothing.
 2. **Opening the page decides nothing.** Only pressing a button does, with a POST. The server never hands out an Approve signature to someone who opens the page.
 3. **The links never appear in an address.** Chrome's history can be copied to the owner's Google account. The alert carries the signatures, encrypted, and the gate's script on the phone passes them straight to the open page. After a reload, the page gets them from the alert again, or says to open the alert.
 4. **The page treats the action as hostile text**, because the agent wrote it. It is shown only as text. The page loads no outside code, cannot be put inside another page, and nothing is kept in a cache.
@@ -35,10 +35,10 @@ The gate sends a **web push** to Chrome on the owner's phone. The alert only say
 
 9. **The alert is encrypted for that phone** ([RFC 8291](https://www.rfc-editor.org/rfc/rfc8291)). The push service cannot read it, but Google can see when alerts are sent. Chrome itself reads it on the phone.
 10. **Alerts are marked urgent and expire with the request**, so none arrives too late to matter.
-11. **The gate sends only to allowed push hosts**, over HTTPS and without following redirects, because the phone supplies the address.
+11. **The gate sends only to allowed push hosts**, over HTTPS and without following redirects, because the phone supplies the address. This holds from the trial on. A host that is not allowed is refused, and the page shows its name, never the full address.
 12. **One channel at a time, and no falling back.** Sending to ntfy when Chrome fails would put Approve links on a topic. The gate reports the failure in fixed words, and Claude tells the owner in chat.
-13. **Nothing changes until the owner chooses Chrome.** Without the new settings, ntfy works as now, and a missing `OWNER_CREDENTIAL` closes only `/setup`. Choosing Chrome without that secret is refused.
-14. **The gate makes its own push key** and keeps it in its database, so the owner has none to create. Reading it needs database access, which already allows worse (ADR 0008).
+13. **Nothing changes until the owner chooses Chrome.** Without the new settings, ntfy works as now, and a missing `OWNER_CREDENTIAL` closes only `/setup`. A secret that is too short or reused, an unknown channel, or Chrome without the secret makes the gate refuse everything, as for the other settings, and `/health` shows it.
+14. **The gate makes its own push key** and keeps it in its database, so the owner has none to create. Reading it needs database access, which already allows worse (ADR 0008). The trial uses a throwaway key that its page makes and nobody stores, so it needs no database change. The real setup removes the trial's subscription first, because Chrome ties each one to its key.
 
 ## Risks
 
@@ -69,7 +69,7 @@ All of this works from a phone:
 ## Not known until the phone is tested
 
 - Whether alerts arrive at all from Cloudflare, and how fast, above all with the screen off and battery saver on.
-- Which hosts Chrome uses. Google's documentation names [`fcm.googleapis.com`](https://firebase.google.com/docs/cloud-messaging/network-configuration). Others are not confirmed.
+- Which hosts Chrome uses. The trial shows this. Google's documentation names [`fcm.googleapis.com`](https://firebase.google.com/docs/cloud-messaging/network-configuration). Others are not confirmed.
 - Whether the encryption fits in the Free plan's 10 ms of processing. It will be measured in the simulator first.
 
 **If alerts do not arrive in the trial, this decision is dropped**, and Telegram is considered next.
@@ -85,7 +85,7 @@ All of this works from a phone:
 ## Alternatives considered
 
 - **Telegram bot.** Less to build. It is the next choice if the trial fails. Not first, because it adds an account that can approve, and Telegram could read every request.
-- **ntfy's paid plan** (from $6 a month). No code, but it costs money, and knowing the topic name would still be enough to approve.
+- **ntfy's paid plan** (from $6 a month, from ntfy.sh's own [`/v1/tiers`](https://ntfy.sh/v1/tiers), read 2026-12-26). No code, but it costs money, and knowing the topic name would still be enough to approve.
 - **Waiting for ntfy's limit to reset.** Rejected: others can use it up again on any day.
 - **Another sending address.** Not available on the Free plan as far as we know, and changing addresses to avoid a limit would be unfair to ntfy.
 - **Only a page, without alerts.** Rejected by the owner: they would have to keep checking it.
