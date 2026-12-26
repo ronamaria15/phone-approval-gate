@@ -661,9 +661,9 @@ test("changing any part of a setup's row makes it invalid", (fresh) => {
   const setups = new PhoneSetups(db, { webhookSecret: secret, ownerCredential }, clock.now);
   setups.add(phone("one"));
   db.all("DROP TRIGGER phone_setups_never_changed"); // so that only the seal is left to notice
-  for (const column of ["id", "endpoint", "p256dh", "auth", "seal", "created_at"]) {
+  for (const column of ["number", "id", "endpoint", "p256dh", "auth", "seal", "created_at"]) {
     const [{ old }] = db.all<{ old: string | number }>(`SELECT ${column} AS old FROM phone_setups`);
-    db.all(`UPDATE phone_setups SET ${column} = ?`, column === "created_at" ? 5 : "");
+    db.all(`UPDATE phone_setups SET ${column} = ?`, typeof old === "number" ? 5 : "");
     assert.equal(setups.active(), null, column);
     db.all(`UPDATE phone_setups SET ${column} = ?`, old);
     assert.ok(setups.active(), column);

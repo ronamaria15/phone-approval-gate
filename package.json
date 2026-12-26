@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "tsc -p tsconfig.json && npm run bundle",
+    "build": "node -e \"fs.rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.json && npm run bundle",
     "bundle": "esbuild dist/worker.js dist/test/test-worker.js --bundle --format=esm --outbase=dist --outdir=dist/bundled --conditions=workerd,worker,browser --external:node:* --log-level=warning",
     "deploy": "npm test && wrangler deploy --var \"GATE_COMMIT:${WORKERS_CI_COMMIT_SHA:?is missing, so this version would have no name}\"",
     "start": "node dist/server.js",

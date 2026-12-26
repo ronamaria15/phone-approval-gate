@@ -13,7 +13,7 @@ Facts marked [GH] were read on 2026-12-26 in the project's source on GitHub.
 
 ### Which phone is active
 
-1. **The newest row in `phone_setups` is active, if its seal is valid.** The seal is an HMAC over the whole row and `OWNER_CREDENTIAL`, with `WEBHOOK_SECRET` as the key. So:
+1. **The newest row in `phone_setups` is active, if its seal is valid.** The seal is an HMAC over the whole row, its number included, and `OWNER_CREDENTIAL`, with `WEBHOOK_SECRET` as the key. So:
    - Changing either secret ends the setup. No code has to notice the change.
    - Someone who can write to the database, but has no secret, cannot add a phone of their own or change the owner's.
    - The database alone does not help to guess `OWNER_CREDENTIAL`, because checking a guess also needs `WEBHOOK_SECRET`.
@@ -29,7 +29,7 @@ Facts marked [GH] were read on 2026-12-26 in the project's source on GitHub.
 ### Showing that it works
 
 7. **The setup is saved first, and then the gate sends an empty test alert.** The page says whether Google took it. When Chrome has shown the alert, the service worker tells the page, so the page can say that it arrived.
-8. **The phone that was replaced gets the same push.** An empty push has no text of its own, so both show: "A phone was set up for your gate. If this was not you, stop the gate now." If that fails, the setup still stands.
+8. **The phone that was replaced gets the same push.** An empty push has no text of its own, so both show: "A phone was set up for your gate. If this was not you, stop the gate now." If that fails, the setup still stands. Both pushes are handed to the object's `waitUntil`, so they go on if the caller disconnects (ADR 0010, point 4). Otherwise a thief could save a phone, hang up, and perhaps stop the warning.
 9. **Each setup makes a new subscription**, because the reason to set up again may be that the old one died. The page checks the secret first, so a wrong one does not cost the phone its subscription. It gives up after 30 seconds without an answer from Google.
 
 ### Installing the page
@@ -44,6 +44,8 @@ Facts marked [GH] were read on 2026-12-26 in the project's source on GitHub.
 - Refusals are counted under the place `setup`, which replaces `trial`. That is at most 10 reasons, one fewer than the trial had. `decide` has one new reason, for a request that is known and for one that is not.
 - Someone with the database can read the push key and the phone's address, and send that phone an alert. That does not approve anything, because a signature needs `WEBHOOK_SECRET`.
 - Someone with the database can also add a row that is not valid. Then no phone is active until the owner sets up again. That is a refusal, not an approval.
+- **The seal does not protect against deleting the newest row.** Someone who can also drop the triggers could delete it, and an older setup made with the same secrets would be active again. The seal covers the number, so an older row cannot be moved to the top instead. Changing either secret ends every older setup.
+- The tests show that both pushes are handed to `waitUntil`, not that Cloudflare would stop them otherwise. The simulator finishes them either way.
 
 ## Alternatives considered
 

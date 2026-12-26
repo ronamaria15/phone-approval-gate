@@ -82,7 +82,7 @@ export class Gate {
   private setups: PhoneSetups;
   protected pushLimitMs = 10_000; // for the push service's answer. The tests use less
 
-  constructor(state: { storage: DurableStorage }, env: Env) {
+  constructor(private state: { storage: DurableStorage; waitUntil(work: Promise<unknown>): void }, env: Env) {
     // The Worker checks this too. The object must not rely on its caller.
     this.config = readConfig(env);
     this.ownerId = env.OWNER_ID ?? "owner";
@@ -116,6 +116,7 @@ export class Gate {
         setups: this.setups,
         from: this.config.ntfy.publicBaseUrl,
         limitMs: this.pushLimitMs,
+        keepRunning: (work) => this.state.waitUntil(work),
         refuse: (reason) => this.store.countRefusal(place, reason),
       });
     }

@@ -45,10 +45,11 @@ export function pageResponse(body: BodyInit | null, init: ResponseInit): Respons
 }
 
 // Answers the page's two calls. The caller has shown OWNER_CREDENTIAL.
-export async function handleSetup(pathname: string, body: string, { setups, from, limitMs, refuse }: {
+export async function handleSetup(pathname: string, body: string, { setups, from, limitMs, keepRunning, refuse }: {
   setups: PhoneSetups;
   from: string;    // the gate's own address
   limitMs: number; // for the push service's answer
+  keepRunning: (work: Promise<unknown>) => void; // finishes this even if the caller is gone
   refuse: (reason: string) => void;
 }): Promise<Response> {
   const key = await setups.pushKey();
@@ -69,7 +70,11 @@ export async function handleSetup(pathname: string, body: string, { setups, from
 
   // The setup is saved now, whatever happens to these two. An empty push holds
   // no text, so both phones show the same one: a phone was set up.
-  const [test, notice] = await Promise.all([phone, replaced].map((to) => to && sendEmptyPush(to.endpoint, key, from, limitMs)));
+  // Whoever stole the secret could hang up right after saving. Cloudflare may
+  // then stop this request, and the warning to the owner's phone with it.
+  const pushes = Promise.all([phone, replaced].map((to) => to && sendEmptyPush(to.endpoint, key, from, limitMs)));
+  keepRunning(pushes);
+  const [test, notice] = await pushes;
   if (notice) console.error(`notice to the replaced phone: ${notice.host} answered ${notice.error ?? `with status ${notice.status}`}`);
   const { host, status, accepted, error } = test!;
   const alert = error ? `No answer from ${host} (${error}). The test alert may still arrive.`

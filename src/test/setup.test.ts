@@ -69,6 +69,7 @@ function start(t: TestContext, { bindings = { ...CONFIG, OWNER_CREDENTIAL }, ans
       if (setup !== undefined) params.set("setup", setup);
       return (await call(`/decide?${params}`, { headers: {} })).status;
     },
+    kept: async () => (await callObject("/test/kept")).json() as Promise<{ done: boolean }[]>, // work that outlives its caller
     sql: async (query: string) => (await callObject("/test/sql", query)).json() as Promise<any[]>,
   };
 }
@@ -283,6 +284,36 @@ test("a replaced phone is told, and its signatures are refused and logged", asyn
   }
   assert.match(logs.join("\n"), /replaced phone: .*status 410[^]*replaced phone: .*TimeoutError/);
   assert.doesNotMatch(logs.join("\n"), /private-address|fcm\/send/);
+});
+
+test("the warning to a replaced phone does not depend on the caller staying", async (t) => {
+  // A thief could save his phone and hang up at once.
+  const held: Record<string, () => void> = {};
+  const { setUp, kept, pushes } = start(t, { answer: ({ url }) => new Promise((resolve) => {
+    held[url.split("/").at(-1)!] = () => resolve(new Response(null, { status: 201 }));
+  }) });
+  const until = async (ready: () => boolean | Promise<boolean>) => {
+    for (let i = 0; !(await ready()); i++) {
+      assert.ok(i < 90, "it did not happen in time");
+      await pause(10);
+    }
+  };
+  const first = setUp("owner");
+  await until(() => "owner" in held);
+  held.owner();
+  await first;
+  delete held.owner;
+
+  const second = setUp("thief");
+  await until(() => "thief" in held && "owner" in held);
+  assert.deepEqual(await kept(), [{ done: true }, { done: false }]); // handed over while both still wait
+  held.thief();
+  await pause(100);
+  assert.deepEqual(await kept(), [{ done: true }, { done: false }]); // it covers the owner's warning too
+  held.owner();
+  await second;
+  await until(async () => (await kept())[1].done);
+  assert.equal(pushes.length, 3);
 });
 
 test("changing the secret stops the phone, its signatures, and any fallback to an older one", async (t) => {

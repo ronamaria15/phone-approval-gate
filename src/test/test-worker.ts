@@ -10,9 +10,21 @@ export { AttackCheck, default } from "../worker.js";
 
 export class Gate extends DeployedGate {
   protected pushLimitMs = 1000;
+  // Work passed to waitUntil. The simulator lets other work finish too when the
+  // caller is gone, so only this shows what Cloudflare was asked to keep.
+  private kept: { done: boolean }[];
 
-  constructor(private testState: { storage: DurableStorage }, env: Env) {
-    super(testState, env);
+  constructor(private testState: ConstructorParameters<typeof DeployedGate>[0], env: Env) {
+    const kept: { done: boolean }[] = [];
+    super({
+      storage: testState.storage,
+      waitUntil: (work: Promise<unknown>) => {
+        const entry = { done: false };
+        kept.push(entry);
+        testState.waitUntil(work.finally(() => { entry.done = true; }));
+      },
+    }, env);
+    this.kept = kept;
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -22,6 +34,7 @@ export class Gate extends DeployedGate {
       return Response.json(new ApprovalStore(db).create(await request.json() as never, 60 * 60_000));
     }
     if (pathname === "/test/sql") return Response.json(db.all(await request.text()));
+    if (pathname === "/test/kept") return Response.json(this.kept);
     if (pathname === "/test/case") {
       const name = await request.text();
       const clock = testClock();

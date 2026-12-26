@@ -58,6 +58,26 @@ test("npm run deploy deploys nothing when a test fails, and names the commit whe
   assert.equal(readFileSync(deployed, "utf8"), `deploy --var GATE_COMMIT:${COMMIT}\n`);
 });
 
+test("a build removes the compiled files of a source that is gone", (t) => {
+  // The real build script, with stand-ins for the compiler and the bundler.
+  const dir = scratch(t);
+  const { scripts } = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+  const bin = join(dir, "node_modules", ".bin");
+  mkdirSync(bin, { recursive: true });
+  for (const name of ["tsc", "npm"]) {
+    writeFileSync(join(bin, name), `#!/bin/sh\nmkdir -p dist && echo built > dist/${name}.js\n`);
+    chmodSync(join(bin, name), 0o755);
+  }
+  writeFileSync(join(dir, "package.json"), "{}");
+  const build = () => run("sh", ["-c", scripts.build], dir, dir, { PATH: `${bin}:${process.env.PATH}` });
+  assert.equal(build().status, 0); // also when there is no dist yet
+  mkdirSync(join(dir, "dist/test"));
+  writeFileSync(join(dir, "dist/test/removed.test.js"), "");
+  const { status, output } = build();
+  assert.equal(status, 0, output);
+  assert.deepEqual(readdirSync(join(dir, "dist")).sort(), ["npm.js", "tsc.js"]);
+});
+
 test("what would be uploaded is exactly the tested bundle, and nothing else", (t) => {
   const dir = scratch(t);
   const out = join(dir, "out");

@@ -183,11 +183,12 @@ Set the phone up again when you get a new phone, clear Chrome's data, or change 
 | `Chrome could not register this phone with Google` | Your phone cannot reach Google, perhaps because of the Wi-Fi or a VPN. Try mobile data. Until a setup succeeds, this phone may get no alerts through Chrome |
 | `The gate did not answer within 30 seconds` | Check the connection. Then tap **Only show the setups**, to see whether the setup was saved |
 | `the gate does not send to this push host` | Chrome uses a host that the gate does not know, so nothing was saved. Tell Claude the name after **Push host** |
-| `Notifications are not allowed for this page` | Nothing was saved. Tap Chrome's **More** menu, then **Site controls** (**Page info** in some versions), then **Permissions**, and allow **Notifications** **(?)** ([Chrome Help](https://support.google.com/chrome/answer/3220216?co=GENIE.Platform%3DAndroid), checked 2026-12-26 through a search summary only). Then try again |
+| `Notifications are not allowed for this page` | Nothing was saved. Hold your finger on the **Phone gate** icon, then tap **App info**, then **Notifications**, and allow them **(?)**. If that does not help, or you see no such choice, open the page in Chrome itself, with a bookmark you made yourself. There, tap Chrome's **More** menu, then **Site controls** (**Page info** in some versions), then **Permissions**, and allow **Notifications** **(?)** ([Chrome Help](https://support.google.com/chrome/answer/3220216?co=GENIE.Platform%3DAndroid), checked 2026-12-26 through a search summary only). Then try again |
 | `The secret is empty, or has a character that no secret has` | Nothing was sent. Copy the secret from your password manager again |
 | `missing or wrong credential` | Paste the secret again |
 | `too many refused requests` | The secret is wrong, and too many wrong ones were tried today. The right one still works |
 | `not found (status 404)`, although the page opens | Part of the gate still runs with the settings from before you added the secret. Wait five minutes and try again |
+| `unknown decision (status 400)` | Part of the gate still runs the version from before this page. Nothing was saved. This can last five minutes after a deploy. Wait until `<your address>/health` says `ok`, then try again |
 
 Never include the secret when you tell Claude what you saw.
 
@@ -262,6 +263,6 @@ This deletes no data. Before you start it again after a leak, make new secrets. 
 - That GitHub's phone app sends a push for an issue opened by a workflow. Part 4 finds out.
 - That Cloudflare lets through ntfy's buttons and Claude's connector.
 - That alerts through Chrome arrive on mobile data or with battery saver on. One test alert arrived on the owner's phone on 2026-12-26, but these two were not tried.
-- The names in Chrome's menu for installing the page ([Chrome's developer blog](https://developer.chrome.com/blog/how_chrome_helps_users_install_the_apps_they_value) says **More > Add to Home screen > Install app**, checked 2026-12-26 through a search summary only), and for allowing a page's notifications again.
+- The names in Chrome's menu for installing the page ([Chrome's developer blog](https://developer.chrome.com/blog/how_chrome_helps_users_install_the_apps_they_value) says **More > Add to Home screen > Install app**, checked 2026-12-26 through a search summary only), and for allowing a page's notifications again. Also, whether the installed page has that menu. We found no official page that says so, or that names the way through the icon (searched 2026-12-26).
 - The names of Android's notification settings. They differ between phones.
 - Which connector form Claude shows you.

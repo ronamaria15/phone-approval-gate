@@ -11,6 +11,7 @@ export interface Subscription {
 }
 
 interface SetupRow extends Subscription {
+  number: number;
   id: string;
   seal: string;
   created_at: number;
@@ -31,7 +32,7 @@ export class PhoneSetups {
   // so the database alone does not help to guess OWNER_CREDENTIAL.
   private seal(row: Omit<SetupRow, "seal">, ownerCredential: string): string {
     return hmac(this.secrets.webhookSecret,
-      JSON.stringify(["phone setup row", ownerCredential, row.id, row.endpoint, row.p256dh, row.auth, row.created_at]));
+      JSON.stringify(["phone setup row", ownerCredential, row.number, row.id, row.endpoint, row.p256dh, row.auth, row.created_at]));
   }
 
   active(): SetupRow | null {
@@ -47,10 +48,10 @@ export class PhoneSetups {
     if (ownerCredential === undefined) throw new Error("OWNER_CREDENTIAL is not set");
     return this.db.transaction(() => {
       const replaced = this.active();
-      const row = { id: randomBytes(8).toString("hex"), endpoint, p256dh, auth, created_at: this.now() };
-      this.db.all(`INSERT INTO phone_setups (number, id, endpoint, p256dh, auth, seal, created_at)
-          SELECT COALESCE(MAX(number), 0) + 1, ?, ?, ?, ?, ?, ? FROM phone_setups`,
-        row.id, endpoint, p256dh, auth, this.seal(row, ownerCredential), row.created_at);
+      const [{ number }] = this.db.all<{ number: number }>("SELECT COALESCE(MAX(number), 0) + 1 AS number FROM phone_setups");
+      const row = { number, id: randomBytes(8).toString("hex"), endpoint, p256dh, auth, created_at: this.now() };
+      this.db.all("INSERT INTO phone_setups (number, id, endpoint, p256dh, auth, seal, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        number, row.id, endpoint, p256dh, auth, this.seal(row, ownerCredential), row.created_at);
       return replaced;
     });
   }
