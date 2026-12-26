@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
@@ -16,6 +17,15 @@ export const CONFIG: Record<string, string> = {
   NTFY_SERVER: "https://ntfy.example",
   PUBLIC_BASE_URL: "https://gate.example",
 };
+
+export const COMMIT = "c".repeat(40); // the version that a deploy would name
+
+// The settings that wrangler deploys with, so the tests cannot differ from them.
+export const wranglerConfig = JSON.parse(
+  readFileSync(new URL("../../wrangler.jsonc", import.meta.url), "utf8").replace(/^\s*\/\/.*$/gm, ""));
+const durableObjects = Object.fromEntries(wranglerConfig.durable_objects.bindings.map(
+  ({ name, class_name }: { name: string; class_name: string }) =>
+    [name, { className: class_name, useSQLite: wranglerConfig.exports[class_name].storage === "sqlite" }]));
 
 // The bundles that `npm run build` makes. "deployed" is the exact file that
 // will run on Cloudflare; "test" adds calls that must never be deployed.
@@ -42,10 +52,10 @@ export function simulate(worker: keyof typeof workers, { bindings = CONFIG, data
       name: "gate",
       modulesRoot: bundles,
       modules: [{ type: "ESModule" as const, path: join(bundles, workers[worker]) }],
-      compatibilityDate: "2026-12-17",
-      compatibilityFlags: ["nodejs_compat"],
-      durableObjects: { GATE: { className: "Gate", useSQLite: true } },
-      bindings,
+      compatibilityDate: wranglerConfig.compatibility_date,
+      compatibilityFlags: wranglerConfig.compatibility_flags,
+      durableObjects,
+      bindings: { GATE_COMMIT: COMMIT, ...bindings },
       outboundService: (outbound ?? (() => { throw new Error("a test tried to reach the internet"); })) as never,
     }],
   }));

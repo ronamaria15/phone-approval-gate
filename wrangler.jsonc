@@ -1,0 +1,46 @@
+// How the gate is deployed (ADR 0005 and ADR 0008). The tests read this file
+// too, so they run the Worker with the same settings.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  // Must be the same as the Worker's name in Cloudflare's dashboard.
+  "name": "phone-agent-gate",
+  "compatibility_date": "2026-12-17",
+  "compatibility_flags": ["nodejs_compat"],
+
+  // Upload the bundle that the tests ran, unchanged. The last line keeps other
+  // files near it, such as the test Worker, from being uploaded too.
+  "main": "dist/bundled/worker.js",
+  "no_bundle": true,
+  "find_additional_modules": false,
+
+  // Keep the settings made in the dashboard, such as PUBLIC_BASE_URL. Secrets
+  // are never in this file.
+  "keep_vars": true,
+
+  "durable_objects": {
+    "bindings": [
+      { "name": "GATE", "class_name": "Gate" },
+      { "name": "ATTACK_CHECK", "class_name": "AttackCheck" }
+    ]
+  },
+  // Never set a "state" on Gate. "deleted" destroys every request and the audit log.
+  "exports": {
+    "Gate": { "type": "durable-object", "storage": "sqlite" },
+    "AttackCheck": { "type": "durable-object", "storage": "sqlite" }
+  },
+
+  "workers_dev": true,
+  // A version address would run any uploaded version against the real gate.
+  "preview_urls": false,
+
+  // Cloudflare's own request log would keep the address of each button press,
+  // which holds a signature. Only what the gate writes itself is kept.
+  "observability": {
+    "enabled": true,
+    "redact_query_string": true,
+    "logs": { "invocation_logs": false }
+  },
+
+  "send_metrics": false,
+  "dependencies_instrumentation": { "enabled": false }
+}

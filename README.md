@@ -55,8 +55,8 @@ Ordered from what we'll build first to what we're aiming for.
 - **Phase 1, step 2 (done in code, not yet tested on a real phone):** ntfy notifications with Approve and Deny buttons, a signed webhook that records the decision, and idempotency keys for retries (ADR 0002).
 - **Phase 1, step 3 (done in code):** SQLite persistence, an append-only audit log, and a `users` table so every decision names its approver (ADR 0003).
 - **Phase 1, step 4 (done in code):** single-use approvals and an executor that runs an action only with a valid, unused approval (ADR 0004).
-- **Phase 2, hosting (in progress):** the same rules now also run on a Cloudflare Worker that stores requests and decisions in a Durable Object (ADR 0005). Remote agents can ask and check over HTTPS, and a remote executor can spend an approval (ADR 0006). Floods and oversized requests are limited (ADR 0007). It is tested in Cloudflare's local simulator and not deployed yet.
-- **Next:** deployment, so the phone buttons work from anywhere, then the first real gated action from a GitHub Action.
+- **Phase 2, hosting (in progress):** the same rules now also run on a Cloudflare Worker that stores requests and decisions in a Durable Object (ADR 0005). Remote agents can ask and check over HTTPS, and a remote executor can spend an approval (ADR 0006). Floods and oversized requests are limited (ADR 0007). Each merge deploys it once the tests pass, and a health check reports a bad deploy (ADR 0008). It is tested in Cloudflare's local simulator. The owner still has to connect Cloudflare, following [docs/SETUP.md](docs/SETUP.md).
+- **Next:** the owner's setup and a test on a real phone, then the first real gated action from a GitHub Action.
 
 ## Running a gated action
 
@@ -94,13 +94,15 @@ Without `NTFY_TOPIC`, approvals are still created, but no phone notification is 
 
 ## The Cloudflare Worker
 
-`src/worker.ts` is the hosted version of the gate. It answers three addresses and nothing else:
+`src/worker.ts` is the hosted version of the gate. It answers five addresses and nothing else:
 
 | Address | Who calls it | What it needs |
 |---|---|---|
 | `POST /mcp` | The agent, with the tools `request_approval` and `check_approval` | `Authorization: Bearer <REQUEST_CREDENTIAL>` |
 | `POST /spend` | The executor, with `{"request_id": "...", "hash": "..."}`, and `"command_only": true` if it only runs commands | `Authorization: Bearer <SPEND_CREDENTIAL>` |
 | `POST /decide` | The phone's buttons | The signature in the link |
+| `GET /health` | The health check, or you in a browser | Nothing. It says whether the gate works and which commit is running |
+| `GET /attack-check` | The same | Nothing. It shows the result of fixed attacks on a separate test database |
 
 A successful spend answers 200 with `{"result": "consumed", "action": {...}}`. A refusal answers `{"result": "refused", "reason": "..."}` with status 409, or 400 if the request makes no sense. A missing or wrong credential always gets the same 401.
 
@@ -130,11 +132,23 @@ The rules are not written twice. `ApprovalStore` talks to a small interface in `
 | `NTFY_SERVER` | no | Defaults to `https://ntfy.sh`. Must be `https://` |
 | `OWNER_ID`, `OWNER_NAME` | no | As in the table above |
 
-The first four, and `NTFY_TOKEN` if set, must each be at least 32 characters with no spaces, and all different. `openssl rand -hex 32` makes a good one; run it once for each. If anything is missing, weak, or shared, the Worker refuses everything with status 503, and its log names the setting without showing the value.
+The first four, and `NTFY_TOKEN` if set, must each be at least 32 characters with no spaces, and all different. `openssl rand -hex 32` makes a good one; run it once for each. If anything is missing, weak, or shared, the Worker refuses everything with status 503 (`/health` says `not configured`), and its log names the setting without showing the value.
 
 ### Connecting Claude
 
-Add a custom connector with the address `https://<your worker>/mcp` and a request header named `authorization` with the value `Bearer <REQUEST_CREDENTIAL>`. Claude's [connector guide](https://claude.com/docs/connectors/custom/remote-mcp) shows where (checked 2026-12-25). Never give Claude the spend credential. We have not tried this with a deployed gate yet.
+Add a custom connector with the address `https://<your worker>/mcp` and a request header named `authorization` with the value `Bearer <REQUEST_CREDENTIAL>`. Claude's [connector guide](https://claude.com/docs/connectors/custom/remote-mcp) shows where (checked 2026-12-26). Never give Claude the spend credential. We have not tried this with a deployed gate yet.
+
+### Deploying
+
+[docs/SETUP.md](docs/SETUP.md) has the owner's steps, all possible from a phone, including what to do if the health check fails and how to go back to the previous version. ADR 0008 explains the design.
+
+- Cloudflare runs `npm run deploy` when `main` changes. It runs all the tests first, and uploads nothing if one fails. Do not run it yourself.
+- `wrangler.jsonc` holds the deploy settings. The tests read the same file.
+- After each merge, the **Health** workflow waits for the new version and checks it. If anything is wrong, it opens an issue assigned to the owner. It needs the repository variable `GATE_URL`.
+
+### Known limitation
+
+The database refuses changes to the audit log and to decisions, but only the usual kind. Someone who can run any SQL on the real database can still overwrite rows, audit events included, with `INSERT OR REPLACE`, or approve a waiting request. That takes the owner's Cloudflare account, or a change to the gate's code. No address of the gate offers it. The attack check does not test this and says so (ADR 0008).
 
 ### Finding refused callers
 

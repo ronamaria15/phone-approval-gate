@@ -38,7 +38,12 @@ export async function runRemotely(opts: {
     ({ status, text } = await withTimeLimit(timeoutMs, async (signal) => {
       const res = await fetchImpl(`${origin}/spend`, {
         method: "POST",
-        headers: { Authorization: `Bearer ${credential}`, "Content-Type": "application/json" },
+        headers: {
+          Authorization: `Bearer ${credential}`,
+          "Content-Type": "application/json",
+          // Cloudflare can block a client that sends only its library's name.
+          "User-Agent": "phone-agent-gate-executor/1.0",
+        },
         body: JSON.stringify({ request_id: requestId, hash, command_only: true }),
         redirect: "error", // never carry the credential to another address
         signal,
