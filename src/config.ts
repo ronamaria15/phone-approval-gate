@@ -4,6 +4,7 @@ export interface WorkerSettings {
   WEBHOOK_SECRET?: string;
   REQUEST_CREDENTIAL?: string;
   SPEND_CREDENTIAL?: string;
+  OWNER_CREDENTIAL?: string;
   NTFY_TOPIC?: string;
   NTFY_TOKEN?: string;
   NTFY_SERVER?: string;
@@ -28,7 +29,7 @@ export function httpsOrigin(name: string, value: string | undefined): string {
 // Reads the hosted gate's settings, or throws. Errors name a setting and never
 // show its value.
 export function readConfig(env: WorkerSettings) {
-  const secret = (name: "WEBHOOK_SECRET" | "REQUEST_CREDENTIAL" | "SPEND_CREDENTIAL" | "NTFY_TOPIC" | "NTFY_TOKEN") => {
+  const secret = (name: "WEBHOOK_SECRET" | "REQUEST_CREDENTIAL" | "SPEND_CREDENTIAL" | "OWNER_CREDENTIAL" | "NTFY_TOPIC" | "NTFY_TOKEN") => {
     const value = env[name];
     if (!isValidCredential(value)) throw new Error(`${name} must be set, with at least 32 characters and no spaces`);
     return value;
@@ -36,6 +37,8 @@ export function readConfig(env: WorkerSettings) {
   const webhookSecret = secret("WEBHOOK_SECRET");
   const requestCredential = secret("REQUEST_CREDENTIAL");
   const spendCredential = secret("SPEND_CREDENTIAL");
+  // Only the trial page needs it, so without it only that page is closed.
+  const ownerCredential = env.OWNER_CREDENTIAL === undefined ? undefined : secret("OWNER_CREDENTIAL");
   // Messages to the phone hold working Approve links, so whoever knows the
   // topic can approve. It is a secret like the others.
   const topic = secret("NTFY_TOPIC");
@@ -44,9 +47,9 @@ export function readConfig(env: WorkerSettings) {
   }
   const token = env.NTFY_TOKEN === undefined ? undefined : secret("NTFY_TOKEN");
 
-  const all = [webhookSecret, requestCredential, spendCredential, topic, token];
+  const all = [webhookSecret, requestCredential, spendCredential, ownerCredential, topic, token].filter((value) => value !== undefined);
   if (new Set(all).size !== all.length) {
-    throw new Error("WEBHOOK_SECRET, REQUEST_CREDENTIAL, SPEND_CREDENTIAL, NTFY_TOPIC, and NTFY_TOKEN must all be different");
+    throw new Error("WEBHOOK_SECRET, REQUEST_CREDENTIAL, SPEND_CREDENTIAL, OWNER_CREDENTIAL, NTFY_TOPIC, and NTFY_TOKEN must all be different");
   }
   const ntfy: NtfyConfig = {
     server: httpsOrigin("NTFY_SERVER", env.NTFY_SERVER ?? "https://ntfy.sh"),
@@ -55,5 +58,5 @@ export function readConfig(env: WorkerSettings) {
     publicBaseUrl: httpsOrigin("PUBLIC_BASE_URL", env.PUBLIC_BASE_URL),
     secret: webhookSecret,
   };
-  return { webhookSecret, requestCredential, spendCredential, ntfy };
+  return { webhookSecret, requestCredential, spendCredential, ownerCredential, ntfy };
 }
