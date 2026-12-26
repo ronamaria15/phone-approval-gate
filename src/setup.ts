@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { PhoneSetups, Subscription } from "./phone-setups.js";
-import { pushUrl, sendEmptyPush } from "./push.js";
+import { pushUrl, sendPush } from "./push.js";
 import { SETUP_FILES } from "./setup-page.js";
 
 // Setting up the owner's phone (ADR 0009 points 5 to 8, and ADR 0011).
@@ -40,13 +40,14 @@ export function pageResponse(body: BodyInit | null, init: ResponseInit): Respons
   headers.set("X-Content-Type-Options", "nosniff");
   headers.set("X-Frame-Options", "DENY");
   headers.set("Content-Security-Policy",
-    "default-src 'none'; script-src 'self'; worker-src 'self'; connect-src 'self'; manifest-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
+    "default-src 'none'; script-src 'self'; worker-src 'self'; connect-src 'self'; manifest-src 'self'; img-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
   return new Response(body, { status: init.status, headers });
 }
 
 // Answers the page's two calls. The caller has shown OWNER_CREDENTIAL.
-export async function handleSetup(pathname: string, body: string, { setups, from, limitMs, keepRunning, refuse }: {
+export async function handleSetup(pathname: string, body: string, { setups, channel, from, limitMs, keepRunning, refuse }: {
   setups: PhoneSetups;
+  channel: "chrome" | "ntfy"; // the way that requests reach the owner now
   from: string;    // the gate's own address
   limitMs: number; // for the push service's answer
   keepRunning: (work: Promise<unknown>) => void; // finishes this even if the caller is gone
@@ -54,7 +55,7 @@ export async function handleSetup(pathname: string, body: string, { setups, from
 }): Promise<Response> {
   const key = await setups.pushKey();
   const { publicKey } = key;
-  if (pathname === "/setup/list") return Response.json({ publicKey, setups: setups.list() });
+  if (pathname === "/setup/list") return Response.json({ publicKey, channel, setups: setups.list() });
   if (pathname !== "/setup/save") return new Response("not found", { status: 404 });
 
   const phone = await readSubscription(body);
@@ -72,7 +73,7 @@ export async function handleSetup(pathname: string, body: string, { setups, from
   // no text, so both phones show the same one: a phone was set up.
   // Whoever stole the secret could hang up right after saving. Cloudflare may
   // then stop this request, and the warning to the owner's phone with it.
-  const pushes = Promise.all([phone, replaced].map((to) => to && sendEmptyPush(to.endpoint, key, from, limitMs)));
+  const pushes = Promise.all([phone, replaced].map((to) => to && sendPush(to.endpoint, key, from, limitMs)));
   keepRunning(pushes);
   const [test, notice] = await pushes;
   if (notice) console.error(`notice to the replaced phone: ${notice.host} answered ${notice.error ?? `with status ${notice.status}`}`);
@@ -82,7 +83,7 @@ export async function handleSetup(pathname: string, body: string, { setups, from
     : `${host} refused the test alert (status ${status}). This phone is set up, but alerts do not reach it.`;
   console.error(`phone set up. ${alert}`);
   return Response.json({
-    publicKey, setups: setups.list(), alert,
+    publicKey, channel, setups: setups.list(), alert,
     replaced: replaced && { id: replaced.id, at: replaced.created_at },
   });
 }

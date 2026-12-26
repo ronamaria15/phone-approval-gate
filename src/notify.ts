@@ -12,9 +12,10 @@ export interface NtfyConfig {
 }
 
 export interface Notifier {
-  // Resolves only if the push was accepted. Callers show and log just the
+  // Resolves without an error only if the push was accepted. `setup` is the
+  // phone setup it was for. If this throws, callers show and log just the
   // error's name, because its message could hold a secret.
-  notify(request: ApprovalRequest): Promise<void>;
+  notify(request: ApprovalRequest): Promise<{ setup?: string; error?: string } | void>;
 }
 
 // Says why ntfy refused, for example "ntfy answered 429, code 42908". Uses only

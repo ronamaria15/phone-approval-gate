@@ -2,6 +2,8 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { z } from "zod";
 import { ApprovalStore } from "./approvals.js";
+import { APPROVE_FILES } from "./approve-page.js";
+import { ChromeNotifier } from "./chrome-notify.js";
 import { readConfig, type WorkerSettings } from "./config.js";
 import { openDurableDatabase, type DurableStorage } from "./durable-db.js";
 import { createMcpServer } from "./mcp.js";
@@ -9,7 +11,7 @@ import { NtfyNotifier } from "./notify.js";
 import { PhoneSetups } from "./phone-setups.js";
 import { handleSetup, isSetupPath, pageResponse } from "./setup.js";
 import { SETUP_FILES } from "./setup-page.js";
-import { handleDecision } from "./webhook.js";
+import { handleDecision, handleView } from "./webhook.js";
 
 export { AttackCheck } from "./attack-check.js"; // Cloudflare needs both classes here
 
@@ -68,7 +70,24 @@ const refused = (status: number, reason: string) => Response.json({ result: "ref
 
 // Which of the gate's doors an address belongs to. The refusals are counted by it.
 const placeOf = (pathname: string) =>
-  pathname === "/mcp" ? "mcp" : pathname === "/spend" ? "spend" : isSetupPath(pathname) ? "setup" : "decide";
+  pathname === "/mcp" ? "mcp" : pathname === "/spend" ? "spend" : isSetupPath(pathname) ? "setup" : isApprovePath(pathname) ? "approve" : "decide";
+
+// The page that shows one request, and its call for the text (ADR 0012).
+const isApprovePath = (pathname: string) => pathname === "/approve/show" || Object.hasOwn(APPROVE_FILES, pathname);
+const PAGE_FILES = { ...SETUP_FILES, ...APPROVE_FILES };
+
+// What was signed, and the signature. ntfy's buttons have it in their address.
+// The page on the phone sends it in a header, "Authorization: Signed ...",
+// because an address can be kept somewhere, and because Chrome does not let
+// another site send this header. So each kind counts only where it belongs: a
+// setup named in an address is ignored, and the header always names one.
+function signedParams(request: Request): URLSearchParams {
+  const signed = /^Signed (\S+)$/.exec(request.headers.get("Authorization") ?? "")?.[1];
+  const params = new URLSearchParams(signed ?? new URL(request.url).search);
+  if (signed === undefined) params.delete("setup");
+  else if (!params.has("setup")) params.set("setup", "");
+  return params;
+}
 
 const commitOf = (env: Env) => env.GATE_COMMIT || "unknown";
 
@@ -93,14 +112,14 @@ export class Gate {
   }
 
   async fetch(request: Request): Promise<Response> {
-    const { protocol, pathname, searchParams } = new URL(request.url);
+    const { protocol, pathname } = new URL(request.url);
     // The constructor has opened the database, so answering at all is the news.
     if (pathname === "/health") return new Response(this.commit);
     const { webhookSecret, requestCredential, spendCredential, ownerCredential } = this.config;
     const place = placeOf(pathname);
-    if (place === "setup" && ownerCredential === undefined) return new Response("not found", { status: 404 });
+    if ((place === "setup" || place === "approve") && ownerCredential === undefined) return new Response("not found", { status: 404 });
     if (protocol !== "https:") return this.refuseInsecure(request, place);
-    if (place !== "decide") {
+    if (place !== "decide" && place !== "approve") {
       const no = this.refuseCaller(request, place, { mcp: requestCredential, spend: spendCredential, setup: ownerCredential! }[place]);
       if (no) return no;
       const body = await readBody(request);
@@ -114,17 +133,23 @@ export class Gate {
       if (place === "spend") return this.spend(body.text);
       return handleSetup(pathname, body.text, {
         setups: this.setups,
-        from: this.config.ntfy.publicBaseUrl,
+        channel: this.config.ntfy ? "ntfy" : "chrome",
+        from: this.config.publicBaseUrl,
         limitMs: this.pushLimitMs,
         keepRunning: (work) => this.state.waitUntil(work),
         refuse: (reason) => this.store.countRefusal(place, reason),
       });
     }
-    const { status, message } = handleDecision(this.store, webhookSecret, searchParams, this.ownerId,
-      (id) => this.setups.active()?.id === id);
+    if (request.method !== "POST") return new Response("not found", { status: 404 });
+    const params = signedParams(request);
+    // Once the owner has chosen Chrome, ntfy's links stop working (ADR 0009).
+    const isActive = (setup: string | undefined) => setup === undefined ? this.config.ntfy !== null : this.setups.active()?.id === setup;
+    const { status, message } = place === "approve"
+      ? handleView(this.store, webhookSecret, params, isActive)
+      : handleDecision(this.store, webhookSecret, params, this.ownerId, isActive);
     // 400 and 403 mean there was no valid signature. Anyone who has one is
     // always told what happened.
-    return status === 400 || status === 403 ? this.refuseStranger("decide", message, status) : new Response(message, { status });
+    return status === 400 || status === 403 ? this.refuseStranger(place, message, status) : new Response(message, { status });
   }
 
   // The answer to a caller who proved nothing. After too many in a day they all
@@ -146,8 +171,8 @@ export class Gate {
   // working credential, the log says so, because the owner must replace it.
   private refuseInsecure(request: Request, place: string): Response {
     this.store.countRefusal(place, this.isCredential(bearer(request)) ? "exposed_credential" : "not_https");
-    // A decision names its request in the address, so the request's log says so.
-    const id = place === "decide" ? new URL(request.url).searchParams.get("request") : null;
+    // A decision names its request, so the request's log says so.
+    const id = place === "decide" || place === "approve" ? signedParams(request).get("request") : null;
     if (id) this.store.noteRefusal(id, "rejected", "not_https");
     return this.refuseStranger(place, "use HTTPS", 403);
   }
@@ -169,7 +194,10 @@ export class Gate {
   // Each request gets its own MCP server, because the gate keeps its state in
   // the database and not in a session.
   private async mcp(request: Request, body: string): Promise<Response> {
-    const server = createMcpServer(this.store, new NtfyNotifier(this.config.ntfy), console.error);
+    const { ntfy, webhookSecret, publicBaseUrl } = this.config;
+    // One way or the other, and never the other when one fails (ADR 0009).
+    const notifier = ntfy ? new NtfyNotifier(ntfy) : new ChromeNotifier(this.setups, webhookSecret, publicBaseUrl, this.pushLimitMs);
+    const server = createMcpServer(this.store, notifier, console.error);
     const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     await server.connect(transport);
     return transport.handleRequest(new Request(request.url, { method: "POST", headers: request.headers, body }));
@@ -208,7 +236,7 @@ async function health(env: Env, url: string): Promise<Response> {
   const config = configOf(env);
   if (!config) return answer(503, "not configured");
   // Otherwise this address works, but every button on the phone goes elsewhere.
-  if (new URL(url).host !== new URL(config.ntfy.publicBaseUrl).host) {
+  if (new URL(url).host !== new URL(config.publicBaseUrl).host) {
     console.error("PUBLIC_BASE_URL is not the address that /health was opened at, so the phone's buttons go somewhere else");
     return answer(503, "not at its own address");
   }
@@ -253,12 +281,13 @@ function configOf(env: Env): ReturnType<typeof readConfig> | null {
   }
 }
 
-// The setup page (ADR 0011). Its files hold nothing secret, so anyone may read
-// them. Everything else, and anything without HTTPS, goes to the object, which
-// checks the credential and counts refusals.
-async function setup(request: Request, env: Env): Promise<Response> {
+// The pages for the phone: setting it up (ADR 0011), and answering a request
+// (ADR 0012). Their files hold nothing secret, so anyone may read them.
+// Everything else, and anything without HTTPS, goes to the object, which checks
+// the credential or signature and counts refusals.
+async function page(request: Request, env: Env): Promise<Response> {
   const { protocol, pathname } = new URL(request.url);
-  const file = SETUP_FILES[pathname];
+  const file = PAGE_FILES[pathname];
   if (file && protocol === "https:") {
     return request.method === "GET"
       ? pageResponse(file.body, { headers: { "Content-Type": file.type } })
@@ -280,7 +309,7 @@ export default {
 
     const config = configOf(env);
     if (!config) return new Response("gate is not configured", { status: 503 });
-    if (isSetupPath(pathname) && config.ownerCredential !== undefined) return setup(request, env);
+    if ((isSetupPath(pathname) || isApprovePath(pathname)) && config.ownerCredential !== undefined) return page(request, env);
     if (!PATHS.includes(pathname) || (pathname === "/decide" && request.method !== "POST")) {
       return new Response("not found", { status: 404 });
     }

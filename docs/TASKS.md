@@ -41,7 +41,7 @@ Work from top to bottom, one task per PR. **Owner** marks steps only the owner c
 - [x] **2.5d Set up one phone.** Follow ADR 0009, points 5 to 8 and 14. This replaces the trial page. ntfy still sends the alerts.
   - Done when: only `OWNER_CREDENTIAL` can set up a phone, a wrong one is refused, logged, and counted, and one is active at a time, even with simultaneous setups. The setups are listed after the secret is entered. Signatures from a replaced phone, or from before the secret changed, are refused and logged. The table of setups cannot be changed or deleted from. Old databases upgrade.
   - Needs: 2.5c, with alerts that arrived or the owner's decision to go on
-- [ ] **2.5e Send real alerts, and approve on the page.** Follow ADR 0009, points 1 to 4 and 9 to 13.
+- [x] **2.5e Send real alerts, and approve on the page.** Follow ADR 0009, points 1 to 4 and 9 to 13.
   - Done when: the page shows everything the executor would run, and Approve and Deny each work once, before expiry. Opening the page decides nothing. Forged, expired, and reused signatures are refused and logged. Hostile text is shown as text, checked in a real browser. The encryption passes the example in RFC 8291, and the largest alert fits. A failed alert is reported in fixed words and never goes to ntfy. Until the owner chooses Chrome, ntfy works as before. SETUP.md is rewritten for Chrome, including what to do after a leak.
   - Needs: 2.5d
 - [ ] **2.6 Owner: test on a real phone.** Follow [SETUP.md](SETUP.md) to choose Chrome, then approve one request, deny one, and let one expire. Check that the page shows the real command.

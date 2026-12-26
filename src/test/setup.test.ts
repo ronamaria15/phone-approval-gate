@@ -66,8 +66,9 @@ function start(t: TestContext, { bindings = { ...CONFIG, OWNER_CREDENTIAL }, ans
     press: async (request: ApprovalRequest, setup?: string, { signedFor = setup as string | null | undefined, decision = "approved" } = {}) => {
       const params = new URLSearchParams({ request: request.id, decision, expires: String(request.expiresAt),
         sig: signDecision(CONFIG.WEBHOOK_SECRET, request.id, decision, request.expiresAt, signedFor ?? undefined) });
-      if (setup !== undefined) params.set("setup", setup);
-      return (await call(`/decide?${params}`, { headers: {} })).status;
+      if (setup === undefined) return (await call(`/decide?${params}`, { headers: {} })).status;
+      params.set("setup", setup);
+      return (await call("/decide", { headers: { Authorization: `Signed ${params}` } })).status;
     },
     kept: async () => (await callObject("/test/kept")).json() as Promise<{ done: boolean }[]>, // work that outlives its caller
     sql: async (query: string) => (await callObject("/test/sql", query)).json() as Promise<any[]>,
@@ -417,7 +418,7 @@ test("the pages hold no secret, load nothing from outside, and are never stored 
     assert.equal(headers.get("x-content-type-options"), "nosniff");
     assert.equal(headers.get("x-frame-options"), "DENY");
     assert.equal(headers.get("content-security-policy"),
-      "default-src 'none'; script-src 'self'; worker-src 'self'; connect-src 'self'; manifest-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
+      "default-src 'none'; script-src 'self'; worker-src 'self'; connect-src 'self'; manifest-src 'self'; img-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
   }
   for (const path of ["/setup/", "/setup/x", "/setup.js/", "/setup/save/", "/trial", "/trial.js", "/trial-worker.js", "/trial/send", "/trial/result"]) {
     assert.equal((await call(path)).status, 404, path);
@@ -438,7 +439,7 @@ test("Chrome can install the page: its manifest has a name, a start address, and
   }
 });
 
-test("the alert shows a fixed text, whatever the push holds, and tells an open page", async (t) => {
+test("an empty push shows that a phone was set up, and tells an open page", async (t) => {
   const { call } = start(t);
   const listeners: Record<string, (event: unknown) => void> = {};
   const shown: unknown[] = [];
@@ -451,7 +452,7 @@ test("the alert shows a fixed text, whatever the push holds, and tells an open p
   };
   runInNewContext((await call("/setup-worker.js", { method: "GET" })).text, { self: scope });
   const waits: Promise<unknown>[] = [];
-  listeners.push({ data: { text: () => "Approve https://evil.example" }, waitUntil: (work: Promise<unknown>) => waits.push(work) });
+  listeners.push({ data: null, waitUntil: (work: Promise<unknown>) => waits.push(work) });
   assert.equal(waits.length, 1);
   await waits[0];
   assert.equal(JSON.stringify(shown), JSON.stringify([["A phone was set up for your gate",
@@ -463,13 +464,14 @@ test("the alert shows a fixed text, whatever the push holds, and tells an open p
   listeners.push({ waitUntil: (work: Promise<unknown>) => waits.push(work) });
   await assert.rejects(waits[1], /no permission/);
   assert.equal(told.length, 1);
-  assert.deepEqual(Object.keys(listeners).sort(), ["install", "push"]); // nothing happens on a tap
+  // Nothing happens on a tap: there is nothing to approve.
+  listeners.notificationclick({ notification: { data: null }, waitUntil: () => assert.fail("the tap did something") });
 });
 
 // Runs the real page script against the real Worker, with a stand-in for the
 // parts that only a phone has.
-async function openPage(gate: ReturnType<typeof start>, { endpoint = PUSH, permission = "granted", google = "answers" as "answers" | "refuses" | "is silent" } = {}) {
-  const elements: Record<string, any> = Object.fromEntries(["secret", "set-up", "list", "host", "status", "alert", "setups"].map((id) => [id, { value: "", textContent: "" }]));
+async function openPage(gate: ReturnType<typeof start>, { endpoint = PUSH, permission = "granted", worker = "current" as "none" | "current" | "old" | "offline", google = "answers" as "answers" | "refuses" | "is silent" } = {}) {
+  const elements: Record<string, any> = Object.fromEntries(["secret", "set-up", "list", "host", "status", "alert", "setups", "channel", "worker"].map((id) => [id, { value: "", textContent: "" }]));
   const shown = { setups: [] as string[] };
   elements.setups.replaceChildren = (...items: { textContent: string }[]) => { shown.setups = items.map((item) => item.textContent); };
   const steps: string[] = [];
@@ -487,7 +489,13 @@ async function openPage(gate: ReturnType<typeof start>, { endpoint = PUSH, permi
       return { endpoint, toJSON: () => ({ endpoint, expirationTime: null, keys }) };
     },
   } };
+  const installing: any = { state: "installing" };
   const serviceWorker: any = {
+    getRegistration: async (scope: string) => {
+      assert.equal(scope, "/");
+      return worker === "none" ? undefined : { active: { state: "activated" }, installing: worker === "old" ? installing : null,
+        update: async () => { if (worker === "offline") throw new TypeError("offline"); } };
+    },
     register: async (_: string, { scope }: { scope: string }) => { assert.equal(scope, "/"); return registration; },
     ready: Promise.resolve(registration),
     getRegistrations: async () => [registration, { scope: `${GATE}/trial`, unregister: async () => { steps.push("trial removed"); } }],
@@ -509,7 +517,8 @@ async function openPage(gate: ReturnType<typeof start>, { endpoint = PUSH, permi
     elements.secret.value = secret;
     return elements[id].onclick() as Promise<void>;
   };
-  return { elements, shown, steps, sent, phone, tap, arrive: () => serviceWorker.onmessage({ data: "alert arrived" }) };
+  await pause(0); // the check of the alert script has started
+  return { elements, shown, steps, sent, phone, tap, activate: () => { installing.state = "activated"; installing.onstatechange(); }, arrive: () => serviceWorker.onmessage({ data: "alert arrived" }) };
 }
 
 test("the page sets up the phone, lists every setup, and says when it replaced one", async (t) => {
@@ -545,6 +554,24 @@ test("the page sets up the phone, lists every setup, and says when it replaced o
   assert.deepEqual(third.shown.setups.map((text) => /^(ACTIVE|not active): /.exec(text)?.[1]), ["ACTIVE", "not active"]);
   third.arrive(); // an alert it did not ask for is not called its test
   assert.equal(third.elements.alert.textContent, "");
+});
+
+test("the page says which way requests come, and whether an earlier phone has the new alert script", async (t) => {
+  const chrome = await openPage(start(t, { bindings: { ...CONFIG, OWNER_CREDENTIAL, ALERTS: "chrome" } }), { worker: "old" });
+  assert.match(chrome.elements.worker.textContent, /^Checking/);
+  chrome.activate();
+  assert.match(chrome.elements.worker.textContent, /is up to date/);
+  assert.deepEqual(chrome.steps, []); // no new setup
+  await chrome.tap("list");
+  assert.match(chrome.elements.channel.textContent, /^Through Chrome/);
+
+  const gate = start(t);
+  const ntfy = await openPage(gate);
+  assert.match(ntfy.elements.worker.textContent, /is up to date/);
+  await ntfy.tap("list");
+  assert.match(ntfy.elements.channel.textContent, /^Through ntfy/);
+  assert.match((await openPage(gate, { worker: "offline" })).elements.worker.textContent, /^Could not check/);
+  assert.equal((await openPage(gate, { worker: "none" })).elements.worker.textContent, "");
 });
 
 test("the page explains when Chrome cannot reach Google, or it cannot reach the gate", { timeout: 20_000 }, async (t) => {
