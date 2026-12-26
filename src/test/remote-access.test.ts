@@ -7,7 +7,7 @@ import type { ApprovalRequest } from "../approvals.js";
 import { createMcpServer } from "../mcp.js";
 import { signDecision } from "../sign.js";
 import { CONFIG, REQUEST_CREDENTIAL, SPEND_CREDENTIAL, simulate, type Options } from "./simulator.js";
-import { fresh } from "./helpers.js";
+import { fresh, unfinishedBody } from "./helpers.js";
 
 // The gate as a remote agent and a remote executor see it: only its public
 // HTTPS address, with the credential each of them holds.
@@ -394,23 +394,6 @@ test("many calls in one HTTP request cannot get around the limit on questions", 
   assert.deepEqual(await sql(REFUSALS), [{ place: "mcp", reason: "too_many_requests", count: 25 }]);
 });
 
-// Sends a body in pieces with no Content-Length, and does not end it until the
-// test is over. Without that end, the test process could keep sending forever.
-function endless(t: TestContext) {
-  let sent = 0;
-  let over = false;
-  t.after(() => { over = true; });
-  const body = new ReadableStream<Uint8Array>({
-    async pull(controller) {
-      await new Promise((resolve) => setTimeout(resolve, 1));
-      if (over) return controller.close();
-      sent += 4096;
-      controller.enqueue(new Uint8Array(4096).fill(32));
-    },
-  });
-  return { body, sent: () => sent };
-}
-
 test("an oversized request is refused without reading it all, whatever length it claims", { timeout: 60_000 }, async (t) => {
   const { mf, create, press, post, spend, sql } = start(t);
   const request = await create();
@@ -422,14 +405,13 @@ test("an oversized request is refused without reading it all, whatever length it
     ["/mcp", mcpHeaders, ask(1)],
   ] as const) {
     assert.equal((await post(path, headers, JSON.stringify(body) + pad)).status, 413, path);
-    // An endless body gets an answer, so the gate did not wait for the end.
-    const { body: stream, sent } = endless(t);
-    const res = await mf.dispatchFetch(`${GATE}${path}`, { method: "POST", headers, body: stream as never, duplex: "half" });
+    // One piece past the limit, with no Content-Length and no end. The answer
+    // comes anyway, so the gate stopped at the limit.
+    const res = await mf.dispatchFetch(`${GATE}${path}`, { method: "POST", headers, body: unfinishedBody(t, 9) as never, duplex: "half" });
     assert.equal(res.status, 413, path);
-    assert.ok(sent() < 5_000_000, `${sent()} bytes`);
   }
   // A stranger's body is not read at all.
-  const stranger = await mf.dispatchFetch(`${GATE}/mcp`, { method: "POST", body: endless(t).body as never, duplex: "half" });
+  const stranger = await mf.dispatchFetch(`${GATE}/mcp`, { method: "POST", body: unfinishedBody(t, 1) as never, duplex: "half" });
   assert.equal(stranger.status, 401);
 
   assert.deepEqual(await sql(REFUSALS), [
