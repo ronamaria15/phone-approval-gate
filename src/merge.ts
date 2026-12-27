@@ -1,0 +1,203 @@
+import type { Action, ApprovalRequest, ApprovalStore } from "./approvals.js";
+import { visible } from "./command.js";
+import type { WorkerSettings } from "./config.js";
+import { COMMIT_ID, NotMerged, readPrivateKey, Repository, type App, type Person } from "./github.js";
+
+// Merging a pull request after the owner's approval (ADR 0013 and ADR 0014).
+// The code that merges is the code that checks the approval.
+
+export const MERGE_TYPE = "merge_pr";
+
+// What GitHub said when the agent asked. The owner sees it before answering.
+export interface MergeFacts { title: string; files: number; checks: string[] }
+
+export type MergeState =
+  | { result: "merged" }
+  | { result: "running" }
+  | { result: "not_merged" | "unknown"; reason: string };
+
+export interface MergeSettings {
+  app: App;
+  person: Person;
+  // By name in small letters: the name as set, and the checks that must pass.
+  repos: Map<string, { name: string; checks: string[] }>;
+}
+
+const NAMES = ["GITHUB_APP_ID", "GITHUB_APP_PRIVATE_KEY", "MERGE_REPOS", "MERGE_NAME", "MERGE_EMAIL"] as const;
+const MAX_CHECKS = 10; // each costs a call, and a request may make 50 on the Free plan
+
+// Null means that the owner has not set up merging. Throws if a part is missing
+// or wrong. Errors name a setting and never show its value. The settings are
+// typed on a phone, so spaces and capital letters that it adds do not matter.
+export function readMergeSettings(env: WorkerSettings, chrome: boolean): MergeSettings | null {
+  if (NAMES.every((name) => env[name] === undefined)) return null;
+  const read = <T>(name: typeof NAMES[number], rule: string, parse: (text: string) => T | null): T => {
+    let value: T | null = null;
+    try {
+      value = parse(env[name] ?? "");
+    } catch { /* the error could show the value */ }
+    if (value === null) throw new Error(`${name} must be ${rule}`);
+    return value;
+  };
+  const matching = (text: string, pattern: RegExp) => pattern.test(text) ? text : null;
+  const settings = {
+    app: {
+      id: read("GITHUB_APP_ID", "the App's Client ID or App ID", (text) => matching(text.replace(/\s/g, ""), /^[A-Za-z0-9.]{1,64}$/)),
+      key: read("GITHUB_APP_PRIVATE_KEY", "the whole text of the key file from GitHub", readPrivateKey),
+    },
+    person: {
+      name: read("MERGE_NAME", "the owner's name", (text) => matching(text.trim(), /^[^<>\x00-\x1f\x7f]{1,100}$/)),
+      email: read("MERGE_EMAIL", "the owner's email", (text) => matching(text.replace(/\s/g, "").toLowerCase(), /^[^@<>]+@[^@<>]+\.[^@<>]+$/)),
+    },
+    repos: read("MERGE_REPOS", `like "owner/name: check, check; owner/other: check", with 1 to ${MAX_CHECKS} checks for each`, readRepos),
+  };
+  // An ntfy message cannot show what GitHub says, nor that Approve merges.
+  if (!chrome) throw new Error("ALERTS must be chrome before the gate can merge");
+  return settings;
+}
+
+function readRepos(text: string): MergeSettings["repos"] | null {
+  const repos: MergeSettings["repos"] = new Map();
+  for (const part of text.split(/[;\n]/).filter((part) => part.trim())) {
+    const [, before, after] = /^([^:]*):(.*)$/s.exec(part) ?? [];
+    const name = before?.replace(/\s/g, "") ?? "";
+    // A comma inside brackets belongs to the name, as in "test (22, linux)".
+    const checks = (after ?? "").split(/,(?![^(]*\))/).map((check) => check.trim()).filter(Boolean);
+    if (!/^[A-Za-z0-9-]+\/(?!\.{1,2}$)[A-Za-z0-9._-]+$/.test(name) || checks.length < 1 || checks.length > MAX_CHECKS || repos.has(name.toLowerCase())) return null;
+    repos.set(name.toLowerCase(), { name, checks });
+  }
+  return repos.size > 0 ? repos : null;
+}
+
+// The lines that the approval page adds under the action. Whoever opened the
+// pull request can write its title, so that is escaped and named as GitHub's.
+export function describeFacts({ title, files, checks }: MergeFacts): string {
+  return [
+    "Approve merges this pull request into main AT ONCE, and deploys it if the repository does that.",
+    `Title on GitHub: ${visible(title)}`,
+    `Files changed, says GitHub: ${files}`,
+    `Checks passed, says GitHub: ${checks.map(visible).join(", ")}`,
+  ].join("\n");
+}
+
+export function describeMerge(state: MergeState): string {
+  switch (state.result) {
+    case "merged": return "MERGED into main.";
+    case "running": return "The merge is still running. Tap Try again in a few seconds.";
+    case "not_merged": return `NOT merged: ${state.reason}. To try again, ask for a new request.`;
+    case "unknown": return `NOT KNOWN whether it was merged: ${state.reason}. Look at the pull request on GitHub before you ask again.`;
+  }
+}
+
+// How long the parts may take. Together they stay under the 30 seconds that the
+// page on the phone waits. After the spend there are at most three calls.
+export const MERGE_TIMES = { beforeSpendMs: 14_000, callMs: 4_000, pauseMs: 1_500 };
+
+const reasonOf = (err: unknown) => err instanceof NotMerged ? err.message : "the gate had an error";
+
+export class Merger {
+  // "wrong" means that the owner wants merging, but a setting is not right.
+  constructor(private settings: MergeSettings | null | "wrong", private times = MERGE_TIMES) {}
+
+  // What the action asks for, if the gate merges it at all.
+  private targetOf({ type, target, params }: Action) {
+    if (this.settings === null || this.settings === "wrong") throw new NotMerged("merging is not set up, or a setting for it is wrong");
+    const [, repo, number] = /^([\w.\/-]+)#([1-9]\d{0,8})$/.exec(target) ?? [];
+    const { commit, ...others } = params;
+    if (type !== MERGE_TYPE || repo === undefined || typeof commit !== "string" || !COMMIT_ID.test(commit) || Object.keys(others).length > 0) {
+      throw new NotMerged('a merge needs a target like owner/repo#14, and exactly these params: {"commit": "<the full id of the newest commit>"}');
+    }
+    const known = this.settings.repos.get(repo.toLowerCase());
+    if (!known) throw new NotMerged("this repository is not on the gate's list");
+    return { ...known, number: Number(number), commit, app: this.settings.app, person: this.settings.person };
+  }
+
+  // Asks GitHub whether this pull request can be merged right now, and throws if
+  // not. Returns the files of the merge, and the commit of `main` it is based on.
+  private async inspect(repo: Repository, { number, commit, checks }: ReturnType<Merger["targetOf"]>) {
+    const passed = Promise.all(checks.map((name) => repo.requireCheck(commit, name)));
+    passed.catch(() => {}); // it is awaited below, unless something else fails first
+    for (;;) {
+      const [pull, main] = await Promise.all([repo.pull(number), repo.main()]);
+      const no = pull.number !== number ? "GitHub gave an unexpected answer"
+        : pull.merged ? "the pull request is already merged"
+        : pull.state !== "open" ? "the pull request is not open"
+        : pull.draft ? "the pull request is a draft"
+        : pull.base.ref !== "main" ? "the pull request does not go into main"
+        : pull.head.repo?.id !== pull.base.repo.id ? "the pull request comes from a fork"
+        : pull.head.sha !== commit ? "the pull request has another newest commit"
+        : pull.mergeable === false ? "the pull request has a conflict with main"
+        : null;
+      if (no) throw new NotMerged(no);
+      if (pull.mergeable && pull.merge_commit_sha) {
+        // GitHub's own trial of this merge. It can still be based on an older
+        // `main`. Its files would then undo what came after.
+        const [{ tree, parents }, merged] = await Promise.all([repo.commit(pull.merge_commit_sha), repo.mainContains(commit, main)]);
+        // GitHub may not have marked an earlier merge yet.
+        if (merged) throw new NotMerged("main already has this commit");
+        if (parents.length === 2 && parents[0] === main && parents[1] === commit) {
+          await passed;
+          return { pull, main, tree };
+        }
+      }
+      if (Date.now() + this.times.pauseMs + this.times.callMs >= repo.deadline) throw new NotMerged("GitHub has not finished checking for conflicts");
+      await new Promise((resolve) => setTimeout(resolve, this.times.pauseMs));
+    }
+  }
+
+  private open({ app, name }: ReturnType<Merger["targetOf"]>): Repository {
+    return new Repository(app, name, this.times.callMs, Date.now() + this.times.beforeSpendMs);
+  }
+
+  // Before the owner is asked. Throws NotMerged with the reason.
+  async check(action: Action): Promise<MergeFacts> {
+    const target = this.targetOf(action);
+    const repo = this.open(target);
+    await repo.open("read");
+    const { pull } = await this.inspect(repo, target);
+    return { title: pull.title, files: pull.changed_files, checks: target.checks };
+  }
+
+  // After the owner approved. Runs once for each approval, because only one
+  // answer counts and only one spend succeeds. Never throws.
+  async merge(store: ApprovalStore, request: ApprovalRequest): Promise<void> {
+    try {
+      store.endMerge(request.id, await this.tryToMerge(store, request));
+    } catch (err) {
+      // Without that entry, the gate reports the outcome as not known.
+      console.error(`the outcome of the merge ${request.id} was not saved: ${(err as Error).name}`);
+    }
+  }
+
+  private async tryToMerge(store: ApprovalStore, request: ApprovalRequest): Promise<MergeState> {
+    let repo: Repository, merge: string, commit: string;
+    try {
+      const target = this.targetOf(request.action);
+      commit = target.commit;
+      repo = this.open(target);
+      await repo.open("write");
+      const { main, tree } = await this.inspect(repo, target);
+      // Saved before anything on GitHub changes. If the gate stops after this,
+      // the approval is used up, and nothing can merge from it a second time.
+      const spent = store.consumeForMerge(request.id, request.hash);
+      if (spent.result === "refused") throw new NotMerged(`the approval could not be used (${spent.reason})`);
+      repo.deadline = Infinity; // each call still has its own limit
+      // No title here: its author could close issues or skip a deploy with it.
+      merge = await repo.createCommit(`Merge pull request #${target.number}\n\nApproved on the owner's phone, request ${request.id}\n`,
+        tree, [main, commit], target.person);
+    } catch (err) {
+      return { result: "not_merged", reason: reasonOf(err) };
+    }
+    const moved = await repo.moveMain(merge);
+    if (moved === "moved") return { result: "merged" };
+    if (moved === "refused") return { result: "not_merged", reason: "main changed in the meantime, or GitHub did not allow this merge" };
+    // The answer is lost. Asking is safe, trying again is not. If `main` does not
+    // have the commit, the call may only be late, so that is not a "not merged".
+    try {
+      return await repo.mainContains(commit) ? { result: "merged" }
+        : { result: "unknown", reason: "GitHub's answer was lost, and main did not have the commit when the gate looked" };
+    } catch {
+      return { result: "unknown", reason: "GitHub's answer was lost" };
+    }
+  }
+}

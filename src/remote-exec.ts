@@ -12,7 +12,7 @@ const Consumed = z.object({
 });
 const Refused = z.object({
   result: z.literal("refused"),
-  reason: z.enum(["not_found", "hash_mismatch", "not_approved", "already_consumed", "expired", "no_command", "bad_request"]),
+  reason: z.enum(["not_found", "hash_mismatch", "not_approved", "already_consumed", "expired", "no_command", "wrong_executor", "bad_request"]),
 });
 
 // The executor for a gate on another machine. It spends the approval over

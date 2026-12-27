@@ -137,7 +137,7 @@ async function show(data, before = "") {
       ? "The gate refused to show the request: " + answer.text + " (status " + answer.status + ")."
       : "The gate did not answer. Check the connection and try again."));
   }
-  const { status, action, summary, expires, now } = JSON.parse(answer.text);
+  const { status, action, summary, expires, now, merge, running } = JSON.parse(answer.text);
   expiresAt = Date.now() + expires - now; // the phone's clock may be wrong
   showText("action", action);
   showText("summary", summary);
@@ -146,8 +146,9 @@ async function show(data, before = "") {
   find("request").hidden = false;
   wait();
   if (status === "pending") return say(before + "Nothing is decided until you press a button.");
-  say(before + ENDED[status]);
-  await end(data);
+  say(before + ENDED[status] + (merge ? " " + merge : ""));
+  find("again").hidden = !running;
+  if (!running) await end(data);
 }
 
 // The request has its answer or has expired, so its alert is not needed.
@@ -161,13 +162,14 @@ async function press(decision) {
   const data = current;
   sending.add(data.request);
   wait();
-  say("Sending your answer.");
+  say("Sending your answer. If it starts a merge, this can take half a minute.");
   const answer = await call("/decide", data, data[decision], decision).catch(() => null);
   sending.delete(data.request);
 
   const result = !answer
     ? "The gate did not answer, so it may not have your answer. Check the connection and press again. Only one answer can count."
-    : answer.ok ? ENDED[decision]
+    // After a merge, the second line says how it ended.
+    : answer.ok ? [ENDED[decision], ...answer.text.split("\n").slice(1)].join(" ")
     : answer.status === 409 ? "This press changed nothing: " + answer.text + "."
     : "NOT RECORDED: " + answer.text + " (status " + answer.status + ").";
   if (current !== data) {

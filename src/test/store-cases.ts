@@ -366,6 +366,24 @@ test("a spend that cannot be logged does not succeed or use up the approval", (f
   assert.equal(store.get(req.id)?.consumedAt, undefined);
 });
 
+// After 60 seconds the gate says that a merge which was not begun never will be
+// (ADR 0014). So from then on, no approval may start one.
+test("a merge can begin 59 seconds after the approval, and not after 60", (fresh) => {
+  const { store, db, clock } = fresh();
+  const facts = { title: "t", files: 1, checks: ["test"] };
+  const [early, late] = [1, 2].map(() => store.create(action, 60 * 60_000, null, facts));
+  for (const { id } of [early, late]) store.decide(id, "approved", OWNER);
+  clock.advance(59_000);
+  assert.deepEqual(store.mergeState(store.get(late.id)!), { result: "running" });
+  assert.deepEqual(store.consumeForMerge(early.id, early.hash), { result: "consumed" });
+  clock.advance(1_000);
+  assert.deepEqual(store.mergeState(store.get(late.id)!), { result: "not_merged", reason: "the gate stopped before it began" });
+  assert.deepEqual(store.consumeForMerge(late.id, late.hash), { result: "refused", reason: "expired" });
+  assert.equal(store.get(late.id)!.consumedAt, undefined);
+  assert.deepEqual(db.all<{ detail_json: string }>("SELECT detail_json FROM events WHERE event = 'refused' AND request_id = ?", late.id)
+    .map((row) => row.detail_json), ['{"reason":"expired"}']);
+});
+
 // Refusals that belong to no request (ADR 0006).
 
 test("refusals are counted per day, place, and reason", (fresh) => {

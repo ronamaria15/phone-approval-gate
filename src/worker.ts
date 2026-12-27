@@ -7,6 +7,7 @@ import { ChromeNotifier } from "./chrome-notify.js";
 import { readConfig, type WorkerSettings } from "./config.js";
 import { openDurableDatabase, type DurableStorage } from "./durable-db.js";
 import { createMcpServer } from "./mcp.js";
+import { describeMerge, MERGE_TIMES, Merger, readMergeSettings } from "./merge.js";
 import { NtfyNotifier } from "./notify.js";
 import { PhoneSetups } from "./phone-setups.js";
 import { handleSetup, isSetupPath, pageResponse } from "./setup.js";
@@ -99,11 +100,14 @@ export class Gate {
   private ownerId: string;
   private commit: string;
   private setups: PhoneSetups;
+  private mergeSettings: ReturnType<typeof mergeSettingsOf>;
   protected pushLimitMs = 10_000; // for the push service's answer. The tests use less
+  protected mergeTimes = MERGE_TIMES;
 
   constructor(private state: { storage: DurableStorage; waitUntil(work: Promise<unknown>): void }, env: Env) {
     // The Worker checks this too. The object must not rely on its caller.
     this.config = readConfig(env);
+    this.mergeSettings = mergeSettingsOf(env, this.config);
     this.ownerId = env.OWNER_ID ?? "owner";
     this.commit = commitOf(env);
     const db = openDurableDatabase(state.storage, this.ownerId, env.OWNER_NAME ?? "Owner");
@@ -147,9 +151,22 @@ export class Gate {
     const { status, message } = place === "approve"
       ? handleView(this.store, webhookSecret, params, isActive)
       : handleDecision(this.store, webhookSecret, params, this.ownerId, isActive);
+    if (place === "decide" && status === 200) return new Response(message + await this.mergeIfApproved(params.get("request")!));
     // 400 and 403 mean there was no valid signature. Anyone who has one is
     // always told what happened.
     return status === 400 || status === 403 ? this.refuseStranger(place, message, status) : new Response(message, { status });
+  }
+
+  // The one place that begins a merge: right after an answer was recorded, which
+  // happens once for a request. The phone waits for the result. If it is gone,
+  // the merge is still finished and logged.
+  private async mergeIfApproved(id: string): Promise<string> {
+    const request = this.store.get(id)!;
+    if (request.status !== "approved" || !this.store.mergeFacts(id)) return "";
+    const work = new Merger(this.mergeSettings, this.mergeTimes).merge(this.store, request);
+    this.state.waitUntil(work);
+    await work;
+    return `\n${describeMerge(this.store.mergeState(this.store.get(id)!)!)}`;
   }
 
   // The answer to a caller who proved nothing. After too many in a day they all
@@ -197,7 +214,8 @@ export class Gate {
     const { ntfy, webhookSecret, publicBaseUrl } = this.config;
     // One way or the other, and never the other when one fails (ADR 0009).
     const notifier = ntfy ? new NtfyNotifier(ntfy) : new ChromeNotifier(this.setups, webhookSecret, publicBaseUrl, this.pushLimitMs);
-    const server = createMcpServer(this.store, notifier, console.error);
+    const server = createMcpServer(this.store, notifier, console.error,
+      this.mergeSettings === null ? null : new Merger(this.mergeSettings, this.mergeTimes));
     const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     await server.connect(transport);
     return transport.handleRequest(new Request(request.url, { method: "POST", headers: request.headers, body }));
@@ -231,10 +249,13 @@ export class Gate {
 // says which setting that is.
 async function health(env: Env, url: string): Promise<Response> {
   const commit = commitOf(env);
+  let merging: string | undefined; // not there if the owner has not set it up
   const answer = (code: number, status: string) =>
-    Response.json({ status, commit }, { status: code, headers: { "Cache-Control": "no-store" } });
+    Response.json({ status, commit, ...(merging && { merging }) }, { status: code, headers: { "Cache-Control": "no-store" } });
   const config = configOf(env);
   if (!config) return answer(503, "not configured");
+  const mergeSettings = mergeSettingsOf(env, config);
+  if (mergeSettings !== null) merging = mergeSettings === "wrong" ? "off, because a setting is missing or wrong" : "on";
   // Otherwise this address works, but every button on the phone goes elsewhere.
   if (new URL(url).host !== new URL(config.publicBaseUrl).host) {
     console.error("PUBLIC_BASE_URL is not the address that /health was opened at, so the phone's buttons go somewhere else");
@@ -278,6 +299,16 @@ function configOf(env: Env): ReturnType<typeof readConfig> | null {
   } catch (err) {
     console.error(`${(err as Error).message}. Refusing everything.`);
     return null;
+  }
+}
+
+// A wrong setting for merging stops only that. The log names the setting.
+function mergeSettingsOf(env: Env, { ntfy }: ReturnType<typeof readConfig>) {
+  try {
+    return readMergeSettings(env, ntfy === null);
+  } catch (err) {
+    console.error(`${(err as Error).message}. Refusing every merge.`);
+    return "wrong";
   }
 }
 

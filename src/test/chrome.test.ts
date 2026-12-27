@@ -1,89 +1,16 @@
-import { test, type TestContext } from "node:test";
+import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createDecipheriv, createECDH, hkdfSync, randomBytes } from "node:crypto";
-import { runInNewContext } from "node:vm";
-import type { Action } from "../approvals.js";
-import type { AlertData } from "../chrome-notify.js";
+import { createECDH } from "node:crypto";
 import { describeAction, describeSummary } from "../command.js";
 import { encryptPush } from "../push.js";
 import { signDecision, signView, verifyDecision } from "../sign.js";
-import { CONFIG, REQUEST_CREDENTIAL, SECRET, simulate } from "./simulator.js";
+import { action, GATE, OWNER_CREDENTIAL, phoneOf, start } from "./phone.js";
+import { CONFIG, SECRET } from "./simulator.js";
 
 // Real alerts through Chrome, and the page that answers them (ADR 0009, points
 // 1 to 4 and 9 to 13, and ADR 0012).
-const GATE = "https://gate.example";
-const OWNER_CREDENTIAL = "o".repeat(32);
-const { NTFY_TOPIC: _topic, NTFY_TOKEN: _token, NTFY_SERVER: _server, ...rest } = CONFIG;
-// Nothing of ntfy is needed. The value is as a phone's keyboard may write it.
-const CHROME = { ...rest, OWNER_CREDENTIAL, ALERTS: " Chrome " };
 const REJECTED = "SELECT detail_json FROM events WHERE event = 'rejected' ORDER BY seq";
 const NOTIFIED = "SELECT detail_json FROM events WHERE event = 'notified' ORDER BY seq";
-const action: Action = { type: "run_command", target: "server", params: { command: "rm", args: ["-rf", "my files"] }, summary: "Just listing" };
-
-interface Push { url: string; headers: Record<string, string>; body: Buffer }
-interface Reply { request_id: string; hash: string; notification_sent: boolean; notification_error?: string }
-
-// What a phone's Chrome does with a push, as RFC 8291 and RFC 8188 say.
-function decrypt(body: Buffer, privateKey: Buffer, auth: Buffer): string {
-  const [salt, idLength] = [body.subarray(0, 16), body[20]];
-  assert.ok(body.readUInt32BE(16) >= body.length - 21 - idLength, "more than one record");
-  const theirs = body.subarray(21, 21 + idLength);
-  const pair = createECDH("prime256v1");
-  pair.setPrivateKey(privateKey);
-  const secret = hkdfSync("sha256", pair.computeSecret(theirs), auth, Buffer.concat([Buffer.from("WebPush: info\0"), pair.getPublicKey(), theirs]), 32);
-  const derive = (info: string, length: number) => Buffer.from(hkdfSync("sha256", Buffer.from(secret), salt, `Content-Encoding: ${info}\0`, length));
-  const decipher = createDecipheriv("aes-128-gcm", derive("aes128gcm", 16), derive("nonce", 12));
-  decipher.setAuthTag(body.subarray(-16));
-  const text = Buffer.concat([decipher.update(body.subarray(21 + idLength, -16)), decipher.final()]);
-  assert.equal(text.at(-1), 2);
-  return text.subarray(0, -1).toString();
-}
-
-function start(t: TestContext, { bindings = CHROME as Record<string, string>, answer = async () => new Response(null, { status: 201 }) }:
-  { bindings?: Record<string, string>; answer?: () => Promise<Response> } = {}) {
-  const pushes: Push[] = [];
-  const keys = createECDH("prime256v1");
-  keys.generateKeys();
-  const auth = randomBytes(16);
-  const { mf, callObject, logs } = simulate("test", {
-    bindings,
-    outbound: async (request) => {
-      const { url, headers } = request as unknown as { url: string; headers: Headers };
-      pushes.push({ url, headers: Object.fromEntries(headers), body: Buffer.from(await (request as unknown as Request).arrayBuffer()) });
-      return answer();
-    },
-  });
-  t.after(() => mf.dispose());
-  const send = async (path: string, headers: Record<string, string> = {}, body?: unknown, method = "POST", origin = GATE) => {
-    const res = await mf.dispatchFetch(`${origin}${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
-    return { status: res.status, text: await res.text(), headers: res.headers };
-  };
-  const signed = (path: string, fields: Record<string, string | number>, origin = GATE) =>
-    send(path, { Authorization: `Signed ${new URLSearchParams(Object.entries(fields).map(([k, v]) => [k, String(v)]))}` }, undefined, "POST", origin);
-  return {
-    pushes, logs, send, signed, mf,
-    setUp: async () => {
-      const { status, text } = await send("/setup/save", { Authorization: `Bearer ${OWNER_CREDENTIAL}` },
-        { endpoint: "https://fcm.googleapis.com/fcm/send/private-address", keys: { p256dh: keys.getPublicKey("base64url"), auth: auth.toString("base64url") } });
-      assert.equal(status, 200, text);
-      pushes.length = 0; // the test alert
-      return JSON.parse(text).setups[0].id as string;
-    },
-    // What the agent is told.
-    ask: async (what: Partial<Action> = {}, ttl_minutes = 30): Promise<Reply> => {
-      const { text } = await send("/mcp", { Authorization: `Bearer ${REQUEST_CREDENTIAL}`, "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
-        { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "request_approval", arguments: { ...action, ...what, ttl_minutes } } });
-      return JSON.parse(JSON.parse(text).result.content[0].text);
-    },
-    read: (push = pushes.at(-1)!): AlertData => JSON.parse(decrypt(push.body, keys.getPrivateKey(), auth)),
-    view: (data: AlertData, change: Record<string, string | number> = {}) =>
-      signed("/approve/show", { request: data.request, expires: data.expires, setup: data.setup, sig: data.view, ...change }),
-    decide: (data: AlertData, decision: "approved" | "denied", change: Record<string, string | number> = {}) =>
-      signed("/decide", { request: data.request, decision, expires: data.expires, setup: data.setup, sig: data[decision], ...change }),
-    sql: async (query: string) => (await callObject("/test/sql", query)).json() as Promise<any[]>,
-  };
-}
-
 test("the encryption gives the exact result of the example in RFC 8291", () => {
   // Section 5 and Appendix A, copied on 2026-12-26 from the working group's own
   // source of the RFC, because rfc-editor.org could not be reached:
@@ -324,109 +251,6 @@ test("the page's files hold no secret, load nothing from outside, and are never 
   assert.equal((await closed.send("/approve/show")).status, 404);
   assert.equal((await signed("/approve/show", {})).status, 403);
 });
-
-// A stand-in for the phone: its alerts, its pages, and the gate's real service
-// worker and page script. The parts that a browser does were also tried by hand
-// in Chromium.
-async function phoneOf(gate: ReturnType<typeof start>) {
-  const files = await Promise.all(["/setup-worker.js", "/approve.js"].map(async (path) => (await gate.send(path, {}, undefined, "GET")).text));
-  let shown: { title: string; body: string; data: AlertData; close(): void }[] = [];
-  const pages: Page[] = [];
-  const network = { answer: null as null | (() => Promise<Response>), addresses: [] as string[] };
-  const registration = {
-    showNotification: async (title: string, { body, tag, data }: { body: string; tag?: string; data: AlertData }) => {
-      shown = shown.filter((alert) => (alert as { tag?: string }).tag !== tag);
-      const alert = { title, body, tag, data, close: () => { shown = shown.filter((other) => other !== alert); } };
-      shown.push(alert);
-    },
-    getNotifications: async () => shown,
-  };
-  const element = (): any => ({ textContent: "", hidden: false, disabled: false, children: [] as any[],
-    replaceChildren(...items: any[]) { this.children = items; }, append(...items: any[]) { this.children.push(...items); } });
-
-  class Page {
-    url = `${GATE}/approve`;
-    focused = 0;
-    private listeners: Record<string, () => void> = {};
-    private timers = new Map<number, { at: number; run: () => void }>();
-    private passed = 0;
-    private now = () => Date.now() + this.passed;
-    private listener: any = { onmessage: null, getRegistration: async () => registration };
-    find = Object.fromEntries(["request", "action", "summary", "expires", "buttons", "approved", "denied", "status", "again", "others", "earlier"].map((id) => [id, element()]));
-    constructor(private inFront = true) {
-      pages.push(this);
-      const page = this;
-      const listen = (name: string, run: () => void) => { this.listeners[name] = run; };
-      let last = 0;
-      runInNewContext(files[1], {
-        document: { getElementById: (id: string) => this.find[id], createElement: element, addEventListener: listen,
-          get visibilityState() { return page.inFront ? "visible" : "hidden"; }, hasFocus: () => this.inFront },
-        addEventListener: listen,
-        // The clock of the phone. It goes on by itself, but its timers run only in pass().
-        Date: class extends Date { static now() { return page.now(); } },
-        setTimeout: (run: () => void, ms: number) => { this.timers.set(++last, { at: this.now() + ms, run }); return last; },
-        clearTimeout: (id: number) => { this.timers.delete(id); },
-        navigator: { serviceWorker: this.listener },
-        URLSearchParams, AbortSignal,
-        fetch: async (path: string, { method, headers }: { method: string; headers: Record<string, string> }) => {
-          network.addresses.push(path);
-          return network.answer ? network.answer() : gate.mf.dispatchFetch(`${GATE}${path}`, { method, headers });
-        },
-      });
-    }
-    // Chrome keeps a message until the page's script has run.
-    postMessage(data: unknown) { setImmediate(() => this.listener.onmessage({ data: structuredClone(data) })); }
-    async focus() { this.focused++; if (!this.inFront) this.bring(true); }
-    // The owner, or another site, covers this page or brings it back.
-    bring(inFront: boolean) {
-      this.inFront = inFront;
-      this.listeners.visibilitychange?.();
-      this.listeners[inFront ? "focus" : "blur"]?.();
-    }
-    sleep(ms: number) { this.passed += ms; }
-    pass(ms: number) {
-      this.sleep(ms);
-      for (const [id, { at, run }] of [...this.timers]) if (at <= this.now() && this.timers.delete(id)) run();
-    }
-    get ready() { return !this.find.approved.disabled && !this.find.denied.disabled; }
-    // What an owner does, who looks before pressing.
-    async press(decision: "approved" | "denied") {
-      this.pass(1000);
-      assert.equal(this.find[decision].disabled, false);
-      await this.find[decision].onclick();
-    }
-    get status() { return this.find.status.textContent as string; }
-    get text() { return this.find.action.children.map((line: any) => line.textContent).join("\n") as string; }
-    async until(pattern: RegExp) {
-      for (let i = 0; !pattern.test(this.status); i++) {
-        assert.ok(i < 300, `the page never said ${pattern}, but: ${this.status}`);
-        await new Promise((resolve) => setTimeout(resolve, 10));
-      }
-    }
-  }
-  const run: Record<string, (event: any) => void> = {};
-  runInNewContext(files[0], { URL, self: {
-    addEventListener: (name: string, listener: (event: any) => void) => { run[name] = listener; },
-    registration,
-    clients: { matchAll: async () => pages, openWindow: async (path: string) => { assert.equal(path, "/approve"); return new Page(); } },
-  } });
-  const dispatch = async (name: string, event: object) => {
-    let work: Promise<unknown> | undefined;
-    run[name]({ ...event, waitUntil: (promise: Promise<unknown>) => { work = promise; } });
-    await work;
-  };
-  return {
-    pages, network,
-    alerts: () => shown,
-    close: () => { pages.length = 0; },
-    reload: (inFront = true) => { pages.length = 0; return new Page(inFront); },
-    receive: (data: AlertData) => dispatch("push", { data: { json: () => JSON.parse(JSON.stringify(data)) } }),
-    tap: async (request: string) => {
-      await dispatch("notificationclick", { notification: shown.find(({ data }) => data.request === request) });
-      return pages.at(-1)!;
-    },
-  };
-}
 
 test("tapping the alert opens the page with the whole request, and the answer is recorded once", async (t) => {
   const gate = start(t);

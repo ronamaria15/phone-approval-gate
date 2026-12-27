@@ -148,8 +148,56 @@ const V4_CHANGE = `
   PRAGMA user_version = 4;
 `;
 
+// What version 5 added, exactly as it shipped (PR #26). Do not update this copy.
+const V5_CHANGE = `
+  CREATE TABLE phone_setups (
+    number     INTEGER PRIMARY KEY,
+    id         TEXT NOT NULL UNIQUE,
+    endpoint   TEXT NOT NULL,
+    p256dh     TEXT NOT NULL,
+    auth       TEXT NOT NULL,
+    seal       TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  );
+  -- INSERT OR REPLACE swaps a row without firing the other two triggers. This
+  -- one allows only the next number, with an id that was never used.
+  CREATE TRIGGER phone_setups_only_added BEFORE INSERT ON phone_setups
+  WHEN NEW.number IS NOT 1 + (SELECT COALESCE(MAX(number), 0) FROM phone_setups)
+    OR EXISTS (SELECT 1 FROM phone_setups WHERE id = NEW.id)
+  BEGIN
+    SELECT RAISE(ABORT, 'phone setups are only added to');
+  END;
+  CREATE TRIGGER phone_setups_never_changed BEFORE UPDATE ON phone_setups
+  BEGIN
+    SELECT RAISE(ABORT, 'phone setups are only added to');
+  END;
+  CREATE TRIGGER phone_setups_never_deleted BEFORE DELETE ON phone_setups
+  BEGIN
+    SELECT RAISE(ABORT, 'phone setups are only added to');
+  END;
+  CREATE TABLE push_key (
+    public_key  TEXT NOT NULL,
+    private_key TEXT NOT NULL,
+    created_at  INTEGER NOT NULL
+  );
+  CREATE TRIGGER push_key_made_once BEFORE INSERT ON push_key
+  WHEN EXISTS (SELECT 1 FROM push_key)
+  BEGIN
+    SELECT RAISE(ABORT, 'the push key is made once');
+  END;
+  CREATE TRIGGER push_key_never_changed BEFORE UPDATE ON push_key
+  BEGIN
+    SELECT RAISE(ABORT, 'the push key is made once');
+  END;
+  CREATE TRIGGER push_key_never_deleted BEFORE DELETE ON push_key
+  BEGIN
+    SELECT RAISE(ABORT, 'the push key is made once');
+  END;
+  PRAGMA user_version = 5;
+`;
+
 for (const [version, schema] of [[1, V1_SCHEMA], [2, V1_SCHEMA + V2_CHANGE], [3, V1_SCHEMA + V2_CHANGE + V3_CHANGE],
-  [4, V1_SCHEMA + V2_CHANGE + V3_CHANGE + V4_CHANGE]] as const)
+  [4, V1_SCHEMA + V2_CHANGE + V3_CHANGE + V4_CHANGE], [5, V1_SCHEMA + V2_CHANGE + V3_CHANGE + V4_CHANGE + V5_CHANGE]] as const)
 test(`a version ${version} database upgrades in place and keeps its history`, () => {
   const dir = mkdtempSync(join(tmpdir(), "gate-test-"));
   const path = join(dir, "approvals.db");
@@ -170,7 +218,7 @@ test(`a version ${version} database upgrades in place and keeps its history`, ()
     openDatabase(path, OWNER, "Owner").close();
     const db = openDatabase(path, OWNER, "Owner"); // a second open must not migrate again
     const store = new ApprovalStore(sqliteFile(db));
-    assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 5);
+    assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 6);
     assert.equal(store.get("old-1")?.approverId, OWNER);
     assert.equal((db.prepare("SELECT COUNT(*) AS n FROM events").get() as { n: number }).n, 1);
     assert.deepEqual(store.consume("old-1", hash), { result: "consumed" });
@@ -181,6 +229,8 @@ test(`a version ${version} database upgrades in place and keeps its history`, ()
     assert.deepEqual(setups.list(), []);
     setups.add({ endpoint: "e", p256dh: "p", auth: "a" });
     assert.equal(setups.active()?.endpoint, "e");
+    // An approval from before version 6 is not for the gate to merge.
+    assert.equal(store.mergeState(store.get("old-1")!), undefined);
     assert.throws(() => db.exec("UPDATE requests SET consumed_at = 1 WHERE id = 'old-1'"), /already used/);
     db.close();
   } finally {
