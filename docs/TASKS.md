@@ -49,12 +49,12 @@ Work from top to bottom, one task per PR. **Owner** marks steps only the owner c
 
 ## Milestone 3: The first real gated action
 
-- [ ] **3.1 Show phone approval as a check on each pull request.** Follow ADR 0013. The gate's own GitHub App puts a failing check on each new commit, and turns it green only after the owner approves that commit.
-  - Done when, against a stand-in for GitHub: a new pull request and each new commit get a failing check. Approval turns it green for exactly that repository, pull request, and commit. Deny, timeout, a newer commit, a changed target branch, a repository that is not on the list, and an unreachable GitHub or gate all leave it red. Forged webhooks are refused and logged. A private key whose lines were joined still works. Without the App's settings, the gate works as before. SETUP.md has the owner's steps, from a phone, and says that a private repository on the free plan does not block merging.
+- [ ] **3.1 Merge a pull request when the owner approves it.** Follow ADR 0013. The gate's own GitHub App merges, right after the owner taps Approve.
+  - Done when, against a stand-in for GitHub: one approval merges exactly that repository, pull request, and commit, once, and the page says so. Deny, timeout, a newer commit, a changed target branch, a failed or missing check, a draft, a repository that is not on the list, and an unreachable GitHub or gate all leave it unmerged. A lost answer never merges twice. A private key whose lines were joined still works. Without the App's settings, the gate works as before. The `commit-email` check accepts the App's merge commits on `main` and nothing else new. SETUP.md has the owner's steps, from a phone, and says that a private repository on the free plan does not stop a merge around the gate.
   - Needs: 2.6
-- [ ] **3.2 Owner: create the GitHub App**, add its settings in Cloudflare, and try it on a harmless PR: approve one, deny one, and push a new commit after an approval.
+- [ ] **3.2 Owner: create the GitHub App**, add its settings in Cloudflare, and try it on harmless PRs: approve one, deny one, and push a new commit before answering a third.
   - Needs: 3.1
-- [ ] **3.3 Owner: make GitHub enforce it.** Make the repository public or choose GitHub Pro, then add the rule on `main` from ADR 0013. This also covers task 1.2. Afterwards Claude tests that its own access cannot merge while the check is red.
+- [ ] **3.3 Owner: make GitHub enforce it.** Make the repository public or choose GitHub Pro, then add the rule on `main` from ADR 0013. This also covers task 1.2. Afterwards Claude tests that its own access cannot merge.
   - Needs: 3.2
 
 ## Later
