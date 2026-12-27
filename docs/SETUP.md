@@ -16,9 +16,10 @@ Menu names come from the vendors' documentation, read on 2026-12-26. Steps marke
 Nothing changed for you yet. Requests go to ntfy until you choose Chrome here. Your secrets, your Claude connector, and your phone setup all stay as they are.
 
 1. **Check that the new version runs.** Open `<your address>/health`. It should say `ok`, with the newest commit on `main`.
-2. **Tap your own Phone gate icon.** Do this even if you set up the phone before. It gives the phone the new alert script, which can show requests. Wait until the page says **The alert script on this phone is up to date**.
-   - If you have no icon, or that line does not appear, this Chrome was never set up. Do [Put the page on your Home screen](#put-the-page-on-your-home-screen) and [Set it up](#set-it-up) first, then come back.
-   - If it says **Could not check the alert script**, check the connection, close the page, and tap the icon again.
+2. **Close Phone gate fully, then tap your own Phone gate icon.** Do this even if you set up the phone minutes ago: open the list of recent apps and swipe Phone gate away first, because tapping the icon of an open app only shows the old page again. If you set up the phone in a Chrome tab, close that tab, and open the page again with your own bookmark or icon. This gives the phone the new alert script, which can show requests. Wait until the page says **The alert script on this phone is up to date**.
+   - If that line is missing, close it fully and open it once more.
+   - If it is still missing, or you have neither icon nor bookmark, this Chrome was never set up. Do [Put the page on your Home screen](#put-the-page-on-your-home-screen) and [Set it up](#set-it-up) first, then come back.
+   - If it says **Could not check the alert script**, check the connection, close the page fully, and open it again the same way.
 3. Paste `OWNER_CREDENTIAL` and tap **Only show the setups**. The top one should say **ACTIVE**. If none does, set up the phone, as in [Set it up](#set-it-up).
 4. Do [Choose Chrome](#choose-chrome), then [Part 8](#part-8-try-it-task-26).
 
@@ -148,10 +149,11 @@ Do this once. Chrome can take away the notification permission from sites you ra
 1. Tap the **Phone gate** icon.
 2. Paste `OWNER_CREDENTIAL` into the field. If Chrome offers to save the password, say no.
 3. Tap **Set up this phone**. If Chrome asks about notifications, tap **Allow**.
-4. Wait for **This phone is set up**. An alert called **A phone was set up for your gate** should show on the phone. The page then says **The test alert arrived on this phone**.
-5. Read the list at the bottom, newest first. The top one should say **ACTIVE**, with the time of just now.
+4. Wait for **This phone is set up**. An alert called **Phone gate: new phone** should show on the phone. Tapping it does nothing, because there is nothing to approve. The page then says **The test alert arrived on this phone**.
+5. **If Chrome shows "Possible spam" instead, tap Show notification, then Always allow. Never tap Unsubscribe**, because that stops the alerts. This happened on the first real phone, on 2026-12-27. Chrome judges the words of an alert on the phone itself, and **Always allow** ends that for your gate. If Chrome then offers **Report as not spam**, you do not need it: it sends the alert's content to Google.
+6. Read the list at the bottom, newest first. The top one should say **ACTIVE**, with the time of just now.
 
-If the page says **It replaced the setup of** some time, that earlier setup no longer works. That is right if you made it. **If the list has a setup you did not make, or if the alert "A phone was set up for your gate" ever comes when you did nothing, someone else has your secret.** Go to [If OWNER_CREDENTIAL leaks](#if-owner_credential-leaks) at once.
+If the page says **It replaced the setup of** some time, that earlier setup no longer works. That is right if you made it. **If the list has a setup you did not make, or if the alert "Phone gate: new phone" ever comes when you did nothing, someone else has your secret.** Go to [If OWNER_CREDENTIAL leaks](#if-owner_credential-leaks) at once.
 
 To look at the list later, open the page, paste the secret, and tap **Only show the setups**. That changes nothing.
 
@@ -184,6 +186,7 @@ The phone setup stays, so you can choose Chrome again at any time. Whoever knows
 
 | What you see | What to do |
 |---|---|
+| `Possible spam. Chrome detected possible spam from` your address | Tap **Show notification**, then **Always allow**. Never **Unsubscribe**. You do not need **Report as not spam**, which sends the alert's content to Google. If you did tap **Unsubscribe**, allow notifications again, as in the row `Notifications are not allowed for this page`, then set up the phone again |
 | `accepted the test alert`, but nothing arrived after a minute | Google took it, but the phone did not show it. Check that Android allows notifications for Chrome and for **Phone gate** **(?)**, then set it up again. If it repeats, tell Claude |
 | `refused the test alert`, with a status | Google said no. Set it up again. If it repeats, tell Claude the number |
 | `No answer from fcm.googleapis.com` | Google did not answer the gate in time. The alert may still arrive. If not, set it up again |
@@ -207,7 +210,7 @@ This is the full test. Nothing runs in it: the requests only ask, and wait for y
 
    > Use Phone gate to request approval. Type `run_command`, target `phone test`, params `{"command": "echo", "args": ["hello from the real command"]}`, summary `This summary says something else`, valid for 10 minutes. Tell me the request id and any notification_error, then wait for me.
 
-   - An alert should come: **A request is waiting for you**. It does not say what the request is.
+   - An alert should come: **Phone gate: a request is waiting**, with the time until which you can answer. It does not say what the request is. If it says **Possible spam**, tap **Show notification**, then **Always allow**.
    - Tap it. A page called **Approve or deny** should open.
    - **Check that the page shows the real command.** The first box should say exactly this:
 
@@ -219,11 +222,11 @@ This is the full test. Nothing runs in it: the requests only ask, and wait for y
 
      The box below should say `Agent says: "This summary says something else"`. That is only what Claude wrote. Always decide by the first box.
    - Ask Claude to check the request now. It should say `pending`: opening the page decides nothing.
-   - Press **Approve**. The page should say **Recorded: APPROVED**, and the alert should go away.
+   - Press **Approve**. The buttons are grey for the first second, so that a double tap cannot press one by accident. The page should say **Recorded: APPROVED**, and the alert should go away.
    - Ask Claude to check it again. It should say `approved`.
 
 2. **Deny.** Send the same message with the summary `Second test`. Tap the alert and press **Deny**. The page should say **Recorded: DENIED**, and the check should say `denied`.
-3. **Let one expire.** Send it again, valid for **1 minute**. When the alert comes, tap it but press nothing. Wait 2 minutes, then press **Approve**. The page should say **This press changed nothing: already expired**, and the check should say `expired`.
+3. **Let one expire.** Send it again, valid for **1 minute**. When the alert comes, tap it but press nothing. Keep the page open. After the minute, the buttons should go away and the page should say **It expired without an answer, so it will not run**. The check should say `expired`.
 
 The gate accepts at most 5 new requests an hour, so two are left for another try.
 
@@ -235,7 +238,9 @@ If all three went right, task 2.6 is done. You can then delete `NTFY_TOPIC` in C
 |---|---|
 | No alert, and Claude reports a `notification_error` | Look it up in the next table |
 | No alert, and no error | Google took it, but the phone did not show it. Check that Android allows notifications for Chrome and for **Phone gate** **(?)**. An alert can also come late when the phone saves battery |
-| The alert **A phone was set up for your gate**, just after Claude asked | Either the phone still has the old alert script, or someone did set up a phone. Tap your own icon, paste the secret, and tap **Only show the setups**. **A setup you did not make means a leak:** go to [If OWNER_CREDENTIAL leaks](#if-owner_credential-leaks). If all are yours, wait for **up to date** on that page, then ask for a new request. If it repeats, set up the phone again |
+| `Possible spam` instead of the alert | Tap **Show notification**, then **Always allow**. Never **Unsubscribe**. [More about this](#if-something-else-shows) |
+| **Approve** and **Deny** stay grey | They work after the page has been in front for one second. Tap the text under them |
+| The alert **A phone was set up for your gate** (its old name) or **Phone gate: new phone**, just after Claude asked | Either the phone still has the old alert script, which uses the old name, or someone did set up a phone. Close Phone gate fully (swipe it away from the recent apps, or close its Chrome tab), then open it with your own icon or bookmark. Paste the secret, and tap **Only show the setups**. **A setup you did not make means a leak:** go to [If OWNER_CREDENTIAL leaks](#if-owner_credential-leaks). If all are yours, wait for **up to date** on that page, then ask for a new request. If that line is missing, close it fully and open it once more. If it repeats, set up the phone again |
 | Tapping the alert opens nothing | Open Chrome and type your address and `/approve`. The page finds the alert by itself. Tell Claude that the tap did not work |
 | `There is no alert to show` | The alert was swiped away or already answered. Ask for a new request. The old one expires, and that means no |
 | `Several requests are waiting` | Choose one, or tap its alert. The page shows one at a time |
@@ -286,7 +291,7 @@ Do this if someone else may have seen the secret, or if there is a setup you did
 | `SPEND_CREDENTIAL` | It can use up an approval, but not give one. Replace it in Cloudflare and wherever the executor has it |
 | `NTFY_TOPIC` | It matters only while `ALERTS` is not `chrome`. Then whoever has it can approve. Choose Chrome, or make a new one and subscribe to it |
 
-If you may have typed the secret on a copy of the page, also delete the link or message that took you there.
+If you may have typed `OWNER_CREDENTIAL` on a copy of the page, also delete the link or message that took you there.
 
 ## If the health check fails
 

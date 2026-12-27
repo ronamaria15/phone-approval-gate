@@ -15,7 +15,10 @@ const PAGE = `<!doctype html>
 <h2>The agent's own words, which may be wrong</h2>
 <div id="summary" class="text"></div>
 <p id="expires"></p>
-<p id="buttons"><button id="approved" type="button">Approve</button> <button id="denied" type="button">Deny</button></p>
+<div id="buttons">
+<p><button id="approved" type="button" disabled>Approve</button> <button id="denied" type="button" disabled>Deny</button></p>
+<p>The buttons work after this page has been in front for one second. If they stay grey, tap this text.</p>
+</div>
 </div>
 <p id="status" role="status">Looking for the alert.</p>
 <p><button id="again" type="button" hidden>Try again</button></p>
@@ -26,11 +29,12 @@ const PAGE = `<!doctype html>
 `;
 
 // Long lines wrap, and what continues a line is indented, so that no part of a
-// long line can look like a line of its own.
+// long line can look like a line of its own. Spaces at the end of a line wrap too,
+// so that a long run of them cannot be missed.
 const STYLE = `body { font: 1.1rem/1.4 system-ui, sans-serif; margin: 1rem; max-width: 45rem; }
 h2 { font-size: 1rem; margin-bottom: .3rem; }
 .text { border: 1px solid; padding: .5rem; font-family: monospace; }
-.text div { white-space: pre-wrap; overflow-wrap: anywhere; padding-left: 2em; text-indent: -2em; }
+.text div { white-space: break-spaces; overflow-wrap: anywhere; padding-left: 2em; text-indent: -2em; }
 button { font: inherit; padding: .8rem 1.2rem; margin: .3rem 1rem .3rem 0; }
 #approved { background: #0b6b2e; color: #fff; }
 #denied { background: #a01818; color: #fff; }
@@ -41,6 +45,7 @@ button:disabled { opacity: .4; }
 
 const SCRIPT = String.raw`"use strict";
 const LIMIT_SECONDS = 30;
+const WAIT_MS = 1000;
 const find = (id) => document.getElementById(id);
 const say = (text) => { find("status").textContent = text; };
 const time = (at) => new Date(at).toLocaleString();
@@ -49,6 +54,8 @@ const time = (at) => new Date(at).toLocaleString();
 // so it is only ever here and in the alert, never in an address or in storage.
 let current = null;
 const sending = new Set(); // the requests whose answers are on their way
+let expiresAt = 0; // when the request on the screen expires, by this phone's clock
+let ready, expiry; // timers
 
 const ENDED = {
   approved: "Recorded: APPROVED.",
@@ -85,11 +92,39 @@ function showText(id, text) {
   }));
 }
 
+// Another site can put this page under the second tap of a double tap, and so can
+// a button of this page. So the buttons work only after the request has been in
+// front of the owner for WAIT_MS without a break. This starts that wait again. It
+// also ends the request when its time is over, as timers stand still while a phone
+// sleeps.
+function wait() {
+  clearTimeout(ready);
+  clearTimeout(expiry);
+  find("approved").disabled = find("denied").disabled = true;
+  if (!current || find("request").hidden || find("buttons").hidden || sending.has(current.request)) return;
+  const left = expiresAt - Date.now();
+  // The gate says how it ended. An answer that seemed lost may have counted.
+  if (left <= 0) return show(current, "The time to answer is over. ");
+  expiry = setTimeout(wait, left);
+  if (document.visibilityState !== "visible" || !document.hasFocus()) return;
+  ready = setTimeout(() => { find("approved").disabled = find("denied").disabled = false; }, WAIT_MS);
+}
+document.addEventListener("visibilitychange", wait);
+addEventListener("focus", wait);
+addEventListener("blur", wait);
+
 // Puts one request on the screen. This decides nothing.
 async function show(data, before = "") {
-  if (sending.has(data.request)) return;
+  if (sending.has(data.request)) {
+    if (data.request !== current.request) {
+      say("When you opened it, your answer to the request that expires " + time(data.expires)
+        + " was still being sent. Its result comes in the list below. This page still shows another request.");
+    }
+    return;
+  }
   current = data;
   find("request").hidden = true;
+  wait();
   find("again").hidden = true;
   find("again").onclick = () => show(data);
   say(before + "Loading the request.");
@@ -102,13 +137,14 @@ async function show(data, before = "") {
       ? "The gate refused to show the request: " + answer.text + " (status " + answer.status + ")."
       : "The gate did not answer. Check the connection and try again."));
   }
-  const { status, action, summary, expires } = JSON.parse(answer.text);
+  const { status, action, summary, expires, now } = JSON.parse(answer.text);
+  expiresAt = Date.now() + expires - now; // the phone's clock may be wrong
   showText("action", action);
   showText("summary", summary);
   find("expires").textContent = "Expires: " + time(expires);
   find("buttons").hidden = status !== "pending";
-  find("approved").disabled = find("denied").disabled = false;
   find("request").hidden = false;
+  wait();
   if (status === "pending") return say(before + "Nothing is decided until you press a button.");
   say(before + ENDED[status]);
   await end(data);
@@ -121,9 +157,10 @@ async function end(data) {
 }
 
 async function press(decision) {
+  if (find(decision).disabled) return;
   const data = current;
-  find("approved").disabled = find("denied").disabled = true;
   sending.add(data.request);
+  wait();
   say("Sending your answer.");
   const answer = await call("/decide", data, data[decision], decision).catch(() => null);
   sending.delete(data.request);
@@ -143,7 +180,7 @@ async function press(decision) {
   } else {
     say(result);
     find("buttons").hidden = Boolean(answer && answer.ok);
-    find("approved").disabled = find("denied").disabled = false;
+    wait();
   }
   if (answer && answer.ok) await end(data);
 }

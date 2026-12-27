@@ -187,7 +187,9 @@ test("only a valid view signature gets the text, and viewing decides nothing", a
     const { status, text, headers } = await view(data);
     assert.equal(status, 200);
     // Exactly what the executor would run, and no signature.
-    assert.deepEqual(JSON.parse(text), { status: "pending", action: describeAction(action), summary: describeSummary(action), expires: data.expires });
+    const { now, ...shown } = JSON.parse(text);
+    assert.ok(Math.abs(now - Date.now()) < 60_000); // so that the page needs no right clock
+    assert.deepEqual(shown, { status: "pending", action: describeAction(action), summary: describeSummary(action), expires: data.expires });
     assert.equal(headers.get("cache-control"), "no-store");
   }
   assert.deepEqual(await sql("SELECT DISTINCT status FROM requests"), [{ status: "pending" }]);
@@ -311,6 +313,7 @@ test("the page's files hold no secret, load nothing from outside, and are never 
     assert.equal(headers.get("content-type"), `${type}; charset=utf-8`);
     assert.equal(headers.get("cache-control"), "no-store");
     assert.equal(headers.get("x-frame-options"), "DENY");
+    assert.equal(headers.get("cross-origin-opener-policy"), "same-origin"); // no other site keeps a handle on it
     assert.match(headers.get("content-security-policy")!, /^default-src 'none'; script-src 'self';.* style-src 'self';.* frame-ancestors 'none'$/);
     assert.doesNotMatch(text, /https?:|innerHTML|insertAdjacent|document\.write|caches|localStorage|sessionStorage|indexedDB|location|history/i);
     assert.equal((await send(path)).status, 404);
@@ -344,12 +347,25 @@ async function phoneOf(gate: ReturnType<typeof start>) {
   class Page {
     url = `${GATE}/approve`;
     focused = 0;
+    private listeners: Record<string, () => void> = {};
+    private timers = new Map<number, { at: number; run: () => void }>();
+    private passed = 0;
+    private now = () => Date.now() + this.passed;
     private listener: any = { onmessage: null, getRegistration: async () => registration };
     find = Object.fromEntries(["request", "action", "summary", "expires", "buttons", "approved", "denied", "status", "again", "others", "earlier"].map((id) => [id, element()]));
-    constructor() {
+    constructor(private inFront = true) {
       pages.push(this);
+      const page = this;
+      const listen = (name: string, run: () => void) => { this.listeners[name] = run; };
+      let last = 0;
       runInNewContext(files[1], {
-        document: { getElementById: (id: string) => this.find[id], createElement: element },
+        document: { getElementById: (id: string) => this.find[id], createElement: element, addEventListener: listen,
+          get visibilityState() { return page.inFront ? "visible" : "hidden"; }, hasFocus: () => this.inFront },
+        addEventListener: listen,
+        // The clock of the phone. It goes on by itself, but its timers run only in pass().
+        Date: class extends Date { static now() { return page.now(); } },
+        setTimeout: (run: () => void, ms: number) => { this.timers.set(++last, { at: this.now() + ms, run }); return last; },
+        clearTimeout: (id: number) => { this.timers.delete(id); },
         navigator: { serviceWorker: this.listener },
         URLSearchParams, AbortSignal,
         fetch: async (path: string, { method, headers }: { method: string; headers: Record<string, string> }) => {
@@ -360,7 +376,25 @@ async function phoneOf(gate: ReturnType<typeof start>) {
     }
     // Chrome keeps a message until the page's script has run.
     postMessage(data: unknown) { setImmediate(() => this.listener.onmessage({ data: structuredClone(data) })); }
-    async focus() { this.focused++; }
+    async focus() { this.focused++; if (!this.inFront) this.bring(true); }
+    // The owner, or another site, covers this page or brings it back.
+    bring(inFront: boolean) {
+      this.inFront = inFront;
+      this.listeners.visibilitychange?.();
+      this.listeners[inFront ? "focus" : "blur"]?.();
+    }
+    sleep(ms: number) { this.passed += ms; }
+    pass(ms: number) {
+      this.sleep(ms);
+      for (const [id, { at, run }] of [...this.timers]) if (at <= this.now() && this.timers.delete(id)) run();
+    }
+    get ready() { return !this.find.approved.disabled && !this.find.denied.disabled; }
+    // What an owner does, who looks before pressing.
+    async press(decision: "approved" | "denied") {
+      this.pass(1000);
+      assert.equal(this.find[decision].disabled, false);
+      await this.find[decision].onclick();
+    }
     get status() { return this.find.status.textContent as string; }
     get text() { return this.find.action.children.map((line: any) => line.textContent).join("\n") as string; }
     async until(pattern: RegExp) {
@@ -385,7 +419,7 @@ async function phoneOf(gate: ReturnType<typeof start>) {
     pages, network,
     alerts: () => shown,
     close: () => { pages.length = 0; },
-    reload: () => { pages.length = 0; return new Page(); },
+    reload: (inFront = true) => { pages.length = 0; return new Page(inFront); },
     receive: (data: AlertData) => dispatch("push", { data: { json: () => JSON.parse(JSON.stringify(data)) } }),
     tap: async (request: string) => {
       await dispatch("notificationclick", { notification: shown.find(({ data }) => data.request === request) });
@@ -401,7 +435,8 @@ test("tapping the alert opens the page with the whole request, and the answer is
   const phone = await phoneOf(gate);
   await phone.receive(gate.read());
   const [{ title, body }] = phone.alerts();
-  assert.equal(title, "A request is waiting for you");
+  assert.equal(title, "Phone gate: a request is waiting");
+  assert.equal(body, `You can answer until ${new Date(gate.read().expires).toLocaleString()}.`);
   assert.doesNotMatch(title + body, /rm|files|server|listing/); // the page shows that, in full
 
   const page = await phone.tap(request_id);
@@ -412,7 +447,7 @@ test("tapping the alert opens the page with the whole request, and the answer is
   assert.equal(phone.alerts().length, 1); // it stays until there is an answer
   assert.deepEqual(await gate.sql("SELECT status FROM requests"), [{ status: "pending" }]);
 
-  await page.find.approved.onclick();
+  await page.press("approved");
   assert.equal(page.status, "Recorded: APPROVED.");
   assert.equal(page.find.buttons.hidden, true);
   assert.equal(phone.alerts().length, 0);
@@ -431,7 +466,7 @@ test("the page finds the alert again after a reload, and says so when there is n
   const page = phone.reload();
   await page.until(/^Nothing is decided/);
   await gate.sql("UPDATE requests SET expires_at = 1");
-  await page.find.approved.onclick();
+  await page.press("approved");
   assert.match(page.status, /^This press changed nothing: already expired\. It expired without an answer/);
   assert.equal(phone.alerts().length, 0);
 });
@@ -458,15 +493,19 @@ test("with several requests, each one is shown alone, and a late answer is not l
   // The owner opens "two" while the answer to "one" is on its way.
   let fail = (_: Error) => {};
   phone.network.answer = () => new Promise((_, reject) => { fail = reject; });
-  const press = page.find.approved.onclick();
+  const press = page.press("approved");
   phone.network.answer = null;
   await phone.tap(asked[1]);
   await page.until(/^Nothing is decided/);
   assert.match(page.text, /Target: "two"/);
+  // Tapping the alert of "one" now says why "two" stays.
+  await phone.tap(asked[0]);
+  await page.until(/was still being sent\. .* This page still shows another request\.$/);
+  assert.match(page.text, /Target: "two"/);
   fail(new Error("offline"));
   await press;
   assert.match(page.find.earlier.children[0].textContent, /The gate did not answer, so it may not have your answer/);
-  await page.find.denied.onclick(); // still answers "two"
+  await page.press("denied"); // still answers "two"
   assert.equal(page.status, "Recorded: DENIED. It will not run.");
   assert.deepEqual((await gate.sql("SELECT target, status FROM requests ORDER BY rowid")).map(({ target, status }) => `${target} ${status}`),
     ["one pending", "two denied", "three pending"]);
@@ -494,15 +533,16 @@ test("a press that fails is shown, and can be tried again", async (t) => {
     [async () => { throw new TypeError("offline"); }, /^The gate did not answer, so it may not have your answer/],
   ] as const) {
     phone.network.answer = answer;
-    await page.find.approved.onclick();
+    await page.press("approved");
     assert.match(page.status, says);
-    assert.deepEqual([page.find.buttons.hidden, page.find.approved.disabled, phone.alerts().length], [false, false, 1]);
+    page.pass(1000);
+    assert.deepEqual([page.find.buttons.hidden, page.ready, phone.alerts().length], [false, true, 1]);
   }
   // The answer did arrive, but the phone never heard so. The page tells the truth.
   phone.network.answer = async () => { await gate.decide(gate.read(), "approved"); throw new TypeError("offline"); };
-  await page.find.approved.onclick();
+  await page.press("approved");
   phone.network.answer = null;
-  await page.find.denied.onclick();
+  await page.press("denied");
   assert.equal(page.status, "This press changed nothing: already approved. Recorded: APPROVED.");
   assert.equal(phone.alerts().length, 0);
 
@@ -511,4 +551,115 @@ test("a press that fails is shown, and can be tried again", async (t) => {
   await phone.receive({ ...gate.read(), view: "00" });
   await (await phone.tap(refused.request_id)).until(/^The gate refused to show the request: invalid view signature \(status 403\)/);
   assert.equal(page.find.request.hidden, true);
+});
+
+// Another site can put this page under the second tap of a double tap, so a
+// press counts only once the request has been in front of the owner for a second.
+test("a press counts only after the request was in front for a second without a break", async (t) => {
+  const gate = start(t);
+  await gate.setUp();
+  await gate.ask();
+  const phone = await phoneOf(gate);
+  await phone.receive(gate.read());
+  const ignored = async (page: ReturnType<typeof phone.reload>, when: string) => {
+    assert.deepEqual([page.find.approved.disabled, page.find.denied.disabled], [true, true], when);
+    await page.find.approved.onclick();
+    await page.find.denied.onclick();
+    assert.ok(!phone.network.addresses.includes("/decide"), when);
+  };
+  const page = phone.reload();
+  await page.until(/^Nothing is decided/);
+  await ignored(page, "right after showing");
+  page.pass(900);
+  await ignored(page, "too early");
+  page.pass(100);
+  assert.ok(page.ready);
+  page.bring(false);
+  await ignored(page, "covered");
+  page.pass(5000);
+  page.bring(true);
+  await ignored(page, "just uncovered");
+  page.pass(900);
+  page.bring(false);
+  page.bring(true);
+  page.pass(900);
+  await ignored(page, "two halves are not a whole");
+  page.pass(100);
+  assert.ok(page.ready);
+
+  // Loaded behind another tab, and then shown.
+  const behind = phone.reload(false);
+  await behind.until(/^Nothing is decided/);
+  behind.pass(5000);
+  await ignored(behind, "never seen");
+  behind.bring(true);
+  await ignored(behind, "just seen");
+
+  // A press on its way stays the only one, even if the owner looks away.
+  let fail = (_: Error) => {};
+  behind.pass(1000);
+  phone.network.answer = () => new Promise((_, reject) => { fail = reject; });
+  const press = behind.find.approved.onclick();
+  behind.bring(false);
+  behind.bring(true);
+  behind.pass(1000);
+  assert.equal(behind.ready, false);
+  fail(new Error("offline"));
+  await press;
+  assert.deepEqual(await gate.sql("SELECT status FROM requests"), [{ status: "pending" }]);
+});
+
+test("a double tap on another request's button cannot answer it", async (t) => {
+  const gate = start(t);
+  await gate.setUp();
+  const phone = await phoneOf(gate);
+  for (const target of ["one", "two"]) {
+    await gate.ask({ target });
+    await phone.receive(gate.read());
+  }
+  const page = phone.reload();
+  await page.until(/^Several requests/);
+  await page.find.others.children[0].onclick();
+  page.pass(1000);
+  assert.ok(page.ready);
+  const second = page.find.others.children[0].onclick();
+  assert.equal(page.ready, false);
+  await second;
+  await page.find.approved.onclick();
+  assert.match(page.text, /Target: "two"/);
+  assert.ok(!phone.network.addresses.includes("/decide"));
+  await page.press("denied");
+  assert.deepEqual((await gate.sql("SELECT status FROM requests ORDER BY rowid")).map(({ status }) => status), ["pending", "denied"]);
+});
+
+test("when the request expires, the open page says so and takes no press", async (t) => {
+  const gate = start(t);
+  await gate.setUp();
+  await gate.ask();
+  const phone = await phoneOf(gate);
+  await phone.receive(gate.read());
+  const page = phone.reload();
+  page.pass(-3_600_000); // a phone whose clock is wrong
+  await page.until(/^Nothing is decided/);
+  page.pass(29 * 60_000);
+  assert.ok(page.ready);
+  await gate.sql("UPDATE requests SET expires_at = 1"); // the gate's clock goes on too
+  page.pass(60_000);
+  assert.equal(page.ready, false);
+  await page.until(/^The time to answer is over\. It expired without an answer, so it will not run\.$/);
+  assert.equal(page.find.buttons.hidden, true);
+  assert.equal(phone.alerts().length, 0);
+  assert.ok(!phone.network.addresses.includes("/decide"));
+
+  // Time also passes while the phone sleeps and its timers stand still.
+  await gate.ask();
+  await phone.receive(gate.read());
+  const asleep = phone.reload();
+  await asleep.until(/^Nothing is decided/);
+  phone.network.answer = async () => { throw new TypeError("offline"); };
+  asleep.bring(false);
+  asleep.sleep(31 * 60_000);
+  asleep.bring(true);
+  await asleep.until(/^The time to answer is over\. The gate did not answer/);
+  assert.equal(asleep.find.request.hidden, true);
 });

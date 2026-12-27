@@ -159,7 +159,8 @@ onTap("set-up", async (secret) => {
 // waiting (ADR 0012). Its text says nothing about the request, and the data,
 // with the signatures, stays inside the alert. Tapping the alert hands the data
 // to the page. The alert stays until the page closes it, so that the page can
-// get the data again. No fetch handler, so it keeps no copy of any page.
+// get the data again. The words are calm, because Chrome hides an alert that it
+// takes for spam. No fetch handler, so it keeps no copy of any page.
 //
 // Keep the name of this file and its scope. Another one would need a new setup.
 const SERVICE_WORKER = `"use strict";
@@ -172,16 +173,16 @@ self.addEventListener("push", (event) => {
   event.waitUntil((async () => {
     if (event.data) {
       const data = event.data.json();
-      await self.registration.showNotification("A request is waiting for you", {
-        body: "Tap to read all of it, and then approve or deny. It expires at " + new Date(data.expires).toLocaleString() + ".",
+      await self.registration.showNotification("Phone gate: a request is waiting", {
+        body: "You can answer until " + new Date(data.expires).toLocaleString() + ".",
         tag: data.request,
         data,
       });
       (await pages()).filter(isApprovePage).forEach((page) => page.postMessage("look again"));
       return;
     }
-    await self.registration.showNotification("A phone was set up for your gate", {
-      body: "If this was not you, stop the gate now. The setup guide says how. There is nothing to approve here.",
+    await self.registration.showNotification("Phone gate: new phone", {
+      body: "This phone or another one was set up. The list is in Phone gate.",
     });
     (await pages()).forEach((page) => page.postMessage("alert arrived"));
   })());

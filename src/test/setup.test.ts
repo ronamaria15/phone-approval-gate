@@ -455,8 +455,8 @@ test("an empty push shows that a phone was set up, and tells an open page", asyn
   listeners.push({ data: null, waitUntil: (work: Promise<unknown>) => waits.push(work) });
   assert.equal(waits.length, 1);
   await waits[0];
-  assert.equal(JSON.stringify(shown), JSON.stringify([["A phone was set up for your gate",
-    { body: "If this was not you, stop the gate now. The setup guide says how. There is nothing to approve here." }]]));
+  assert.equal(JSON.stringify(shown), JSON.stringify([["Phone gate: new phone",
+    { body: "This phone or another one was set up. The list is in Phone gate." }]]));
   assert.deepEqual(told, ["alert arrived"]);
 
   // An alert that Android or Chrome did not let through has not arrived.

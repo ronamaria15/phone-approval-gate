@@ -29,7 +29,7 @@ Facts marked [GH] were read on 2026-12-26 in the project's source on GitHub.
 ### Showing that it works
 
 7. **The setup is saved first, and then the gate sends an empty test alert.** The page says whether Google took it. When Chrome has shown the alert, the service worker tells the page, so the page can say that it arrived.
-8. **The phone that was replaced gets the same push.** An empty push has no text of its own, so both show: "A phone was set up for your gate. If this was not you, stop the gate now." If that fails, the setup still stands. Both pushes are handed to the object's `waitUntil`, so they go on if the caller disconnects (ADR 0010, point 4). Otherwise a thief could save a phone, hang up, and perhaps stop the warning.
+8. **The phone that was replaced gets the same push.** An empty push has no text of its own, so both show: "A phone was set up for your gate. If this was not you, stop the gate now." (ADR 0012, point 11, has newer words.) If that fails, the setup still stands. Both pushes are handed to the object's `waitUntil`, so they go on if the caller disconnects (ADR 0010, point 4). Otherwise a thief could save a phone, hang up, and perhaps stop the warning.
 9. **Each setup makes a new subscription**, because the reason to set up again may be that the old one died. The page checks the secret first, so a wrong one does not cost the phone its subscription. It gives up after 30 seconds without an answer from Google.
 
 ### Installing the page

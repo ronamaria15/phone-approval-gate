@@ -81,7 +81,7 @@ export function handleView(store: ApprovalStore, secret: string, params: URLSear
   return {
     status: 200,
     message: JSON.stringify({
-      status: store.effectiveStatus(req), action: describeAction(req.action), summary: describeSummary(req.action), expires: req.expiresAt,
+      status: store.effectiveStatus(req), action: describeAction(req.action), summary: describeSummary(req.action), expires: req.expiresAt, now: Date.now(),
     }),
   };
 }

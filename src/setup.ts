@@ -39,6 +39,7 @@ export function pageResponse(body: BodyInit | null, init: ResponseInit): Respons
   headers.set("Referrer-Policy", "no-referrer");
   headers.set("X-Content-Type-Options", "nosniff");
   headers.set("X-Frame-Options", "DENY");
+  headers.set("Cross-Origin-Opener-Policy", "same-origin"); // a site that opens a page of the gate keeps no handle on it
   headers.set("Content-Security-Policy",
     "default-src 'none'; script-src 'self'; worker-src 'self'; connect-src 'self'; manifest-src 'self'; img-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
   return new Response(body, { status: init.status, headers });
