@@ -44,18 +44,18 @@ Work from top to bottom, one task per PR. **Owner** marks steps only the owner c
 - [x] **2.5e Send real alerts, and approve on the page.** Follow ADR 0009, points 1 to 4 and 9 to 13.
   - Done when: the page shows everything the executor would run, and Approve and Deny each work once, before expiry. Opening the page decides nothing. Forged, expired, and reused signatures are refused and logged. Hostile text is shown as text, checked in a real browser. The encryption passes the example in RFC 8291, and the largest alert fits. A failed alert is reported in fixed words and never goes to ntfy. Until the owner chooses Chrome, ntfy works as before. SETUP.md is rewritten for Chrome, including what to do after a leak.
   - Needs: 2.5d
-- [ ] **2.6 Owner: test on a real phone.** Follow [SETUP.md](SETUP.md) to choose Chrome, then approve one request, deny one, and let one expire. Check that the page shows the real command.
+- [x] **2.6 Owner: test on a real phone.** Follow [SETUP.md](SETUP.md) to choose Chrome, then approve one request, deny one, and let one expire. Check that the page shows the real command.
   - Needs: 2.5e, with the database attacks refused by the deployed Worker
 
 ## Milestone 3: The first real gated action
 
-- [ ] **3.1 Merge a PR only after phone approval.** The Claude session asks and waits. It then gives the request id and hash to a GitHub Action, which spends the approval and merges.
-  - Done when: the approval names the repository, PR number, and exact commit. A new commit after approval causes a refusal. Deny, timeout, and an unreachable gate all leave the PR unmerged.
-  - The Action itself checks that the approved action names this repository, PR, and commit. It never trusts the session for that.
-  - A merge made with GitHub's built-in token starts no workflow, so the health check would not run (ADR 0008).
-  - The workflow and its merge credential must be out of reach of the PR being merged.
-  - Needs: 2.6, 1.2, and the owner's choice of how to stop Claude's own GitHub access from merging (ADR 0005)
-- [ ] **3.2 Owner: try it on a harmless PR**, then decide whether it replaces tapping Merge.
+- [ ] **3.1 Merge a pull request when the owner approves it.** Follow ADR 0013. The gate's own GitHub App merges, right after the owner taps Approve.
+  - Done when, against a stand-in for GitHub: one approval merges exactly that repository, pull request, and commit, once, and the page says so. Deny, timeout, a newer commit, a changed target branch, a failed or missing check, a draft, a repository that is not on the list, and an unreachable GitHub or gate all leave it unmerged. A lost answer never merges twice. A private key whose lines were joined still works. Without the App's settings, the gate works as before. The merge commit has the owner's email as author and committer, exactly the approved commit and the newest `main` as parents, and passes the unchanged `commit-email` check. SETUP.md has the owner's steps, from a phone, and says that a private repository on the free plan does not stop a merge around the gate.
+  - Needs: 2.6
+- [ ] **3.2 Owner: create the GitHub App**, add its settings in Cloudflare, and try it on harmless PRs: approve one, deny one, and push a new commit before answering a third.
+  - Needs: 3.1
+- [ ] **3.3 Owner: make GitHub enforce it.** Make the repository public or choose GitHub Pro, then add the rule on `main` from ADR 0013. This also covers task 1.2. Afterwards Claude tests that its own access cannot merge.
+  - Needs: 3.2
 
 ## Later
 
