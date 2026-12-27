@@ -30,6 +30,18 @@ If a task seems to need one of these relaxed, stop and ask the owner.
 - Never commit secrets, a real ntfy topic, or `.db` files.
 - Every commit must use the owner's email. Before the first commit in a session, run `git config user.name "Rona Maria Rodrigues"` and `git config user.email ronamaria15@gmail.com`. The `commit-email` check enforces this.
 
+## Phone approval
+
+Before you merge, deploy, delete data, or send anything outside this project:
+
+1. Call `request_approval` with the exact action.
+2. Wait, and check with `check_approval`.
+3. Go ahead only if the result is `approved`, and do exactly what was approved.
+
+Denied, expired, an error, or no answer all mean no. If anything changes, ask again.
+
+Pushing a task branch and opening its PR do not need this. An approval does not lift the limits under "Unattended runs". Nothing enforces this section yet, so follow it yourself.
+
 ## Unattended runs
 
 - If one of your PRs is still open, work on that PR (failing tests, review comments) or stop. Do not start another task.
