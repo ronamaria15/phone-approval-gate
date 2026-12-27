@@ -47,12 +47,12 @@ Do not make up a password yourself, and do not use a shorter one. The gate refus
 
 1. In [Cloudflare's dashboard](https://dash.cloudflare.com), open **Profile > Authentication** and turn on two-factor sign-in. Save the backup codes in your password manager.
 2. Go to **Workers & Pages > Create application > GitHub**.
-3. GitHub asks what Cloudflare may see. Choose **Only select repositories**, then `phone-agent-gate`.
+3. GitHub asks what Cloudflare may see. Choose **Only select repositories**, then `phone-approval-gate`.
 4. Select the repository and fill in the form **(?)**. The settings exist, but their names and order here may differ. If preview builds cannot be turned off here, step 6 does it:
 
    | Field | Value |
    |---|---|
-   | Project or Worker name | `phone-agent-gate` (exactly this) |
+   | Project or Worker name | `phone-agent-gate` (exactly this, although the repository has another name) |
    | Production branch | `main` |
    | Build command | leave empty |
    | Deploy command | `npm run deploy` |
@@ -64,6 +64,8 @@ Do not make up a password yourself, and do not use a shorter one. The gate refus
 5. Select **Save and Deploy**, and wait for the build to finish.
 6. Open the Worker, then **Settings > Build > Branch control**. Check that **Enable Preview Builds** is off. This matters: otherwise code nobody reviewed runs next to the deploy key.
 7. Copy the Worker's address from **Settings > Domains & Routes** **(?)**. It looks like `https://phone-agent-gate.<your name>.workers.dev`.
+
+**If you ever connect the build again, compare every field above.** Cloudflare can fill in another deploy command. Ours runs the tests first, so a build that ends within a few seconds is a sign of the wrong one, and the health check then says `the new version is not answering`.
 
 If the build fails, open its log under **Deployments > View build history**. If a test failed, nothing was deployed. Tell Claude what the log says.
 
@@ -306,7 +308,7 @@ You need Chrome chosen (Part 7). GitHub's steps below come from the source of it
 ### Install it on chosen repositories
 
 1. On the App's page, tap **Install App**, then **Install** next to your name ([GitHub's guide](https://docs.github.com/en/apps/using-github-apps/installing-your-own-github-app)).
-2. Choose **Only select repositories**, and select `phone-agent-gate`, and any other that the gate should merge. **Never All repositories.**
+2. Choose **Only select repositories**, and select `phone-approval-gate`, and any other that the gate should merge. **Never All repositories.**
 3. Tap **Install**.
 
 ### Add the settings that are not secret
@@ -316,7 +318,7 @@ In Cloudflare, open the Worker, then **Settings > Variables and Secrets > Add**.
 | Name | Value |
 |---|---|
 | `GITHUB_APP_ID` | The Client ID |
-| `MERGE_REPOS` | `your-name/phone-agent-gate: test, commit-email` |
+| `MERGE_REPOS` | `your-name/phone-approval-gate: test, commit-email` |
 | `MERGE_NAME` | Your name, as it should be on each merge |
 | `MERGE_EMAIL` | The Gmail address that your commits in this repository use |
 
@@ -325,7 +327,7 @@ The email becomes part of every merge commit. Whoever can read a repository can 
 In `MERGE_REPOS`, the names after the colon are the checks that must pass. The pull request shows each as `workflow / job (pull_request)`, but the gate needs the job's name alone. So write only the part after the last ` / ` and before ` (pull_request)`, with the same capitals. For example, `Test / test (pull_request)` becomes `test`, and `Commit email / commit-email (pull_request)` becomes `commit-email`. If a job runs a workflow from another file, its own name contains ` / `, as in `build / linux`. Then leave out only the workflow's name at the front **(?)**. Put `;` between repositories:
 
 ```
-your-name/phone-agent-gate: test, commit-email; your-name/journal: build
+your-name/phone-approval-gate: test, commit-email; your-name/journal: build
 ```
 
 Each repository needs at least one check that GitHub Actions runs, and its main branch must be called `main`. To add one later, also add it to the App: **Settings > Applications > Installed GitHub Apps > Configure**.
@@ -363,7 +365,7 @@ Claude hears the same reasons, some before you are even asked. After any of thes
 | `this repository is not on the gate's list` | Add it to `MERGE_REPOS`, and to the App |
 | `the App is not installed on this repository, or its id or key is wrong` | Compare `GITHUB_APP_ID`, look at the App's repositories, or make a new key |
 | `the App may lack a permission` | Compare the three permissions. After a change, GitHub asks you to accept it for the installation **(?)** |
-| `the check ... did not run on this commit` | Compare the name in `MERGE_REPOS` with the pull request, but use only the part after the last ` / ` and before ` (pull_request)`: `Test / test (pull_request)` becomes `test`. Or the check has not started yet |
+| `the check ... did not run on this commit` | Compare the name in `MERGE_REPOS` with the pull request, as [Part 9](#add-the-settings-that-are-not-secret) explains. Or the check has not started yet |
 | `main changed in the meantime, or GitHub did not allow this merge` | Ask again. If it repeats, and the pull request changes files in `.github/workflows`, merge it by hand on GitHub: the App may not change those **(?)** |
 | `GitHub did not answer`, or `answered with status` | Wait and ask again. If it repeats, tell Claude the number |
 | `GitHub has not finished checking for conflicts` | Ask again in a minute |
@@ -401,7 +403,7 @@ Whoever has the key can change the code of every repository that the App is inst
 
 1. **Block the App now:** on GitHub, **Settings > Applications > Installed GitHub Apps > Configure > Suspend** ([GitHub's guide](https://docs.github.com/en/apps/using-github-apps/reviewing-and-modifying-installed-github-apps)). This matters, because deleting a key may not end the access tokens already made with it, and those last up to an hour.
 2. On the App's page, open **Credentials > Key pairs**. Tap **New key**, because GitHub does not let you delete the only one. Then tap **Delete** next to the old one.
-3. Look at the newest commits on `main` in **every** repository on the App's list, and at their branches. **If `phone-agent-gate` has a commit you do not know, the gate itself may have been changed, and could have read all its secrets.** Then [stop the gate](#stopping-the-gate-at-once), ask Claude to undo the commit, and replace every secret, as in [If OWNER_CREDENTIAL leaks](#if-owner_credential-leaks).
+3. Look at the newest commits on `main` in **every** repository on the App's list, and at their branches. **If `phone-approval-gate` has a commit you do not know, the gate itself may have been changed, and could have read all its secrets.** Then [stop the gate](#stopping-the-gate-at-once), ask Claude to undo the commit, and replace every secret, as in [If OWNER_CREDENTIAL leaks](#if-owner_credential-leaks).
 4. Replace `GITHUB_APP_PRIVATE_KEY` in Cloudflare with the new key, as in [Add the key](#add-the-key), from step 2 on. Then choose **Unsuspend** on the page from step 1.
 
 ## If the health check fails
