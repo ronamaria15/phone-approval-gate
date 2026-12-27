@@ -272,7 +272,9 @@ test("the spend is saved before GitHub is changed, and a lost answer never merge
     ["nobody can say", { after: ({ method, path }) => method === "PATCH" || path.endsWith("...main") ? hang() : undefined }, /NOT KNOWN whether it was merged: /, "unknown", true],
     ["the commit was not made", { before: ({ method, path }) => method === "POST" && path.endsWith("/git/commits") ? hang() : undefined }, /NOT merged: GitHub did not answer/, "not_merged", false],
   ];
-  await Promise.all(cases.map(async ([name, hooks, says, result, happened]) => {
+  // One at a time: the stand-in answers all cases from this one process, so
+  // together they would use up each other's time limits on a slow machine.
+  for (const [name, hooks, says, result, happened] of cases) {
     const github = fakeGitHub(t);
     const gate = gateFor(t, github);
     await gate.setUp();
@@ -297,7 +299,7 @@ test("the spend is saved before GitHub is changed, and a lost answer never merge
     const changes = github.changes().length;
     assert.equal((await gate.decide(gate.read(), "approved")).status, 409, name);
     assert.equal(github.changes().length, changes, name);
-  }));
+  }
 });
 
 test("a merge that arrives after the gate looked was never called not merged", async (t) => {
