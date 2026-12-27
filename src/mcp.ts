@@ -15,7 +15,7 @@ export function createMcpServer(store: ApprovalStore, notifier: Notifier | null,
     "request_approval",
     {
       description:
-        "Ask the human owner to approve a specific action before it runs. Returns a request_id and the action's hash. Nothing runs until check_approval returns approved for that hash. Pass the same idempotency_key when retrying the same attempt, so the owner is not asked twice.",
+        "Ask the human owner to approve a specific action before it runs. Returns a request_id and the action's hash. Nothing runs until check_approval returns approved for that hash. Pass the same idempotency_key when retrying the same attempt, so the owner is not asked twice. If there is a notification_error, tell the owner what it says: the alert may not have reached their phone.",
       inputSchema: {
         type: z.string().describe("Action type, e.g. merge_pr"),
         target: z.string().describe("What the action applies to, e.g. owner/repo#14"),
@@ -48,16 +48,17 @@ export function createMcpServer(store: ApprovalStore, notifier: Notifier | null,
       // request was already notified by an earlier call.
       let notificationSent = false;
       let notificationError: string | undefined;
+      let setup: string | undefined;
       if (!reused && notifier) {
         try {
-          await notifier.notify(request);
-          notificationSent = true;
+          ({ setup, error: notificationError } = await notifier.notify(request) ?? {});
         } catch (err) {
           // Only the kind of error: its message could hold the ntfy token.
           notificationError = (err as Error).name;
-          log(`notification failed for ${request.id}: ${notificationError}`);
         }
-        store.logEvent(request.id, null, "notified", { ok: notificationSent, reason: notificationError });
+        notificationSent = notificationError === undefined;
+        if (!notificationSent) log(`notification failed for ${request.id}: ${notificationError}`);
+        store.logEvent(request.id, null, "notified", { ok: notificationSent, reason: notificationError, setup });
       }
       log(`${reused ? "reused" : "requested"} ${request.id} (${type} ${target})`);
 

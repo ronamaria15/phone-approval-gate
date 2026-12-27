@@ -56,8 +56,8 @@ Ordered from what we'll build first to what we're aiming for.
 - **Phase 1, step 3 (done in code):** SQLite persistence, an append-only audit log, and a `users` table so every decision names its approver (ADR 0003).
 - **Phase 1, step 4 (done in code):** single-use approvals and an executor that runs an action only with a valid, unused approval (ADR 0004).
 - **Phase 2, hosting (in progress):** the same rules now also run on a Cloudflare Worker that stores requests and decisions in a Durable Object (ADR 0005). Remote agents can ask and check over HTTPS, and a remote executor can spend an approval (ADR 0006). Floods and oversized requests are limited (ADR 0007). Each merge deploys it once the tests pass, and a health check reports a bad deploy (ADR 0008). It is tested in Cloudflare's local simulator, and the owner has connected Cloudflare, following [docs/SETUP.md](docs/SETUP.md).
-- **Phase 2, alerts through Chrome (in progress):** ntfy refused alerts from Cloudflare, so ADR 0009 plans to send them through Chrome. A test alert reached the owner's phone. The owner can now set up one phone, at `/setup` (ADR 0011). ntfy still sends the real alerts.
-- **Next:** real alerts through Chrome, with Approve and Deny on the gate's own page. Then the first real gated action from a GitHub Action.
+- **Phase 2, alerts through Chrome (built, not yet tried on a real phone):** ntfy refused alerts from Cloudflare, so the gate can send them through Chrome (ADR 0009). The owner sets up one phone at `/setup` (ADR 0011) and chooses Chrome with the setting `ALERTS`. Tapping the alert opens a page of the gate that shows the whole request, with Approve and Deny (ADR 0012). Without the setting, ntfy works as before.
+- **Next:** the owner tests this on a phone (task 2.6). Then the first real gated action from a GitHub Action.
 
 ## Running a gated action
 
@@ -101,7 +101,9 @@ Without `NTFY_TOPIC`, approvals are still created, but no phone notification is 
 |---|---|---|
 | `POST /mcp` | The agent, with the tools `request_approval` and `check_approval` | `Authorization: Bearer <REQUEST_CREDENTIAL>` |
 | `POST /spend` | The executor, with `{"request_id": "...", "hash": "..."}`, and `"command_only": true` if it only runs commands | `Authorization: Bearer <SPEND_CREDENTIAL>` |
-| `POST /decide` | The phone's buttons | The signature in the link. One made for a phone setup also names it, as `setup`, and works only while that setup is active |
+| `POST /decide` | The phone's buttons | A signature for this answer. ntfy's buttons have it in the link. The approval page sends it as `Authorization: Signed ...`, which also names the phone setup, and works only while that setup is active |
+| `GET /approve`, and its script and style | You, by tapping an alert from Chrome | Nothing to open them, and opening decides nothing. They exist only while `OWNER_CREDENTIAL` is set |
+| `POST /approve/show` | That page, for the text of one request | Its own kind of signature, in the same header. It cannot approve or deny |
 | `GET /health` | The health check, or you in a browser | Nothing. It says whether the gate works, whether it was opened at its own `PUBLIC_BASE_URL`, and which commit is running |
 | `GET /attack-check` | The same | Nothing. It shows the result of fixed attacks on a separate test database |
 | `GET /setup`, and its script, service worker, manifest, and icons | You, in Chrome on the phone | Nothing to open them. They exist only while `OWNER_CREDENTIAL` is set |
@@ -129,8 +131,9 @@ The rules are not written twice. `ApprovalStore` talks to a small interface in `
 | `WEBHOOK_SECRET` | yes | Signs the Approve and Deny links |
 | `REQUEST_CREDENTIAL` | yes | Lets an agent ask and check |
 | `SPEND_CREDENTIAL` | yes | Lets an executor spend an approval |
-| `OWNER_CREDENTIAL` | no | Lets the owner set up a phone. Without it, no phone is active and `/setup` is closed. Never give it to Claude |
-| `NTFY_TOPIC` | yes | The topic your phone subscribes to. ntfy allows letters, digits, `-`, and `_`, up to 64 characters |
+| `ALERTS` | no | `chrome` or `ntfy`: the one way that alerts go. Without it, ntfy. Anything else makes the gate refuse everything |
+| `OWNER_CREDENTIAL` | with `ALERTS=chrome` | Lets the owner set up a phone. Without it, no phone is active and `/setup` is closed. Never give it to Claude |
+| `NTFY_TOPIC` | unless `ALERTS=chrome` | The topic your phone subscribes to. ntfy allows letters, digits, `-`, and `_`, up to 64 characters |
 | `PUBLIC_BASE_URL` | yes | The Worker's own `https://` address, with nothing after the host |
 | `NTFY_TOKEN` | no | Access token for ntfy |
 | `NTFY_SERVER` | no | Defaults to `https://ntfy.sh`. Must be `https://` |
@@ -158,6 +161,10 @@ The database refuses changes to the audit log and to decisions, but only the usu
 
 Each setup is a row in `phone_setups`, which can only be added to. The newest is active, but only if it was made with the `OWNER_CREDENTIAL` and `WEBHOOK_SECRET` that the gate has now. If not, no phone is active. An older setup is never used again. The audit log names the setup that answered (ADR 0011).
 
+### When an alert fails
+
+The request is saved all the same, and nothing goes to the other channel. `notification_error` says why, in fixed words with at most a status number, and the audit log has the same words and the phone setup. If no phone is set up, it says `no phone is set up`. "Sent" means that the push service took the alert, not that the phone showed it.
+
 ### Finding refused callers
 
 Refusals that belong to a request are in the `events` table with everything else. Those that belong to no request, such as a missing or wrong credential or a forged link for an unknown request, are counted in the `refusals` table, one row per day, place, and reason. ADR 0006 lists the reasons and the few things that are not counted. After 100 in a day, a reason continues in blocks: a count of 3 on `wrong_credential_x100` means up to 300 more. A reason that starts with `known_request_` is about a real request, and its first 100 a day are also in `events`. After those, each request still gets one event a day for each reason, marked `covers_rest_of_day`, so you can always see which requests were attacked (ADR 0007). In Cloudflare's Data Studio, open the object named `gate` and run:
@@ -183,9 +190,9 @@ The tests need Node 22.19 or later, because the Cloudflare simulator (`miniflare
 Agent (Claude Code / GitHub Action)
    |  MCP tools: request_approval, check_approval
    v
-Approval server  ----push---->  ntfy  ----->  Phone (Approve / Deny buttons)
-   ^                                              |
-   |_____________ signed webhook <________________|
+Approval server  ----push---->  Chrome or ntfy  ----->  Phone (Approve / Deny)
+   ^                                                      |
+   |_________________ signed answer <_____________________|
    |
    v
 Executor (checks approval hash before acting)

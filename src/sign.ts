@@ -27,6 +27,12 @@ export function signDecision(secret: string, requestId: string, decision: string
     : JSON.stringify(["phone setup", setup, requestId, decision, expiresAt]));
 }
 
+// Lets the page on the phone fetch the text of one request, and nothing else.
+// It covers another kind of list than the one above, so it can never pass for
+// an Approve or a Deny, nor they for it (ADR 0012).
+export const signView = (secret: string, requestId: string, expiresAt: number, setup: string) =>
+  hmac(secret, JSON.stringify(["phone view", setup, requestId, expiresAt]));
+
 export function verifyDecision(
   secret: string,
   requestId: string,

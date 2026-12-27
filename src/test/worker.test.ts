@@ -116,6 +116,12 @@ const badConfigs: [string, Record<string, string>, string][] = [
   ["OWNER_CREDENTIAL is one character too short", { ...CONFIG, OWNER_CREDENTIAL: "o".repeat(31) }, "OWNER_CREDENTIAL"],
   ...["WEBHOOK_SECRET", "REQUEST_CREDENTIAL", "SPEND_CREDENTIAL", "NTFY_TOPIC", "NTFY_TOKEN"].map((name): [string, Record<string, string>, string] =>
     [`OWNER_CREDENTIAL is the same as ${name}`, { ...CONFIG, OWNER_CREDENTIAL: CONFIG[name] }, "different"]),
+  // A wrong guess would send alerts where the owner does not look.
+  ...["", "Chrom", "ntfy,chrome", "true"].map((ALERTS): [string, Record<string, string>, string] =>
+    [`ALERTS is "${ALERTS}"`, { ...CONFIG, OWNER_CREDENTIAL: "o".repeat(32), ALERTS }, "ALERTS"]),
+  ["ALERTS is chrome without OWNER_CREDENTIAL", { ...CONFIG, ALERTS: "chrome" }, "OWNER_CREDENTIAL"],
+  ["ALERTS is ntfy without NTFY_TOPIC", { ...without("NTFY_TOPIC"), ALERTS: "ntfy" }, "NTFY_TOPIC"],
+  ["ALERTS is chrome, and an old NTFY_TOPIC is the signing key", { ...CONFIG, OWNER_CREDENTIAL: "o".repeat(32), ALERTS: "chrome", NTFY_TOPIC: SECRET }, "different"],
   ["PUBLIC_BASE_URL is missing", without("PUBLIC_BASE_URL"), "PUBLIC_BASE_URL"],
   ["PUBLIC_BASE_URL is not HTTPS", { ...CONFIG, PUBLIC_BASE_URL: "http://gate.example" }, "PUBLIC_BASE_URL"],
   ["NTFY_SERVER is not HTTPS", { ...CONFIG, NTFY_SERVER: "http://ntfy.example" }, "NTFY_SERVER"],

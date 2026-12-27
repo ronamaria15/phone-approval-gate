@@ -20,7 +20,9 @@ const PAGE = `<!doctype html>
 <h2>Every setup, newest first</h2>
 <p>Enter the secret to see them. If there is one you did not make, someone else has your secret. Stop the gate, as the setup guide says.</p>
 <ul id="setups"></ul>
-<p>Requests still reach you through ntfy. Setting up this phone does not change that yet.</p>
+<h2>How requests reach you</h2>
+<p id="channel">Enter the secret to see it.</p>
+<p id="worker"></p>
 <script src="/setup.js"></script>
 </html>
 `;
@@ -63,6 +65,9 @@ async function ask(path, secret, body) {
     item.textContent = (active ? "ACTIVE: " : "not active: ") + time(at) + " (" + id + ")";
     return item;
   }));
+  find("channel").textContent = answer.channel === "chrome"
+    ? "Through Chrome, on the phone whose setup is active."
+    : "Through ntfy. Setting up a phone does not change that. The setup guide says how to choose Chrome.";
   return answer;
 }
 
@@ -80,11 +85,25 @@ async function subscribe(applicationServerKey) {
   return { endpoint, keys };
 }
 
+// A phone that was set up before this version has an older alert script, which
+// cannot show a request. Opening any of the gate's pages makes Chrome fetch the
+// new one. This makes sure of it, and says so. The setup stays as it is.
+(async () => {
+  const registration = await navigator.serviceWorker.getRegistration("/");
+  if (!registration) return; // this Chrome was never set up
+  find("worker").textContent = "Checking the alert script on this phone.";
+  await registration.update();
+  const worker = registration.installing || registration.waiting || registration.active;
+  const ready = () => { if (worker.state === "activated") find("worker").textContent = "The alert script on this phone is up to date."; };
+  worker.onstatechange = ready;
+  ready();
+})().catch(() => { find("worker").textContent = "Could not check the alert script on this phone. Close this page and open it again."; });
+
 const ARRIVED = "The test alert arrived on this phone.";
 let expected = false; // whether this page has asked for a test alert
 let arrived = false;
-navigator.serviceWorker.onmessage = () => {
-  if (!expected) return;
+navigator.serviceWorker.onmessage = ({ data }) => {
+  if (!expected || data !== "alert arrived") return;
   arrived = true;
   find("alert").textContent = ARRIVED;
 };
@@ -135,25 +154,57 @@ onTap("set-up", async (secret) => {
 });
 `;
 
-// Shows a fixed text and never looks at what the push holds. It has no fetch
-// handler, so it keeps no copy of any page, and a tap on the alert does nothing.
-// The phone that was replaced gets the same alert as the new one.
+// Shows the alerts. An empty push means that a phone was set up, and the phone
+// that was replaced gets the same one. An encrypted push means that a request is
+// waiting (ADR 0012). Its text says nothing about the request, and the data,
+// with the signatures, stays inside the alert. Tapping the alert hands the data
+// to the page. The alert stays until the page closes it, so that the page can
+// get the data again. The words are calm, because Chrome hides an alert that it
+// takes for spam. No fetch handler, so it keeps no copy of any page.
+//
+// Keep the name of this file and its scope. Another one would need a new setup.
 const SERVICE_WORKER = `"use strict";
+const pages = () => self.clients.matchAll({ type: "window", includeUncontrolled: true });
+const isApprovePage = (page) => new URL(page.url).pathname === "/approve";
+
 self.addEventListener("install", () => self.skipWaiting());
+
 self.addEventListener("push", (event) => {
   event.waitUntil((async () => {
-    await self.registration.showNotification("A phone was set up for your gate", {
-      body: "If this was not you, stop the gate now. The setup guide says how. There is nothing to approve here.",
+    if (event.data) {
+      const data = event.data.json();
+      await self.registration.showNotification("Phone gate: a request is waiting", {
+        body: "You can answer until " + new Date(data.expires).toLocaleString() + ".",
+        tag: data.request,
+        data,
+      });
+      (await pages()).filter(isApprovePage).forEach((page) => page.postMessage("look again"));
+      return;
+    }
+    await self.registration.showNotification("Phone gate: new phone", {
+      body: "This phone or another one was set up. The list is in Phone gate.",
     });
-    const pages = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
-    pages.forEach((page) => page.postMessage("alert arrived"));
+    (await pages()).forEach((page) => page.postMessage("alert arrived"));
+  })());
+});
+
+self.addEventListener("notificationclick", (event) => {
+  const { data } = event.notification;
+  if (!data) return; // the one about a setup has nothing to open
+  event.waitUntil((async () => {
+    const open = (await pages()).find(isApprovePage);
+    const page = open || await self.clients.openWindow("/approve");
+    // Chrome keeps the message until a new page listens. If there is no page to
+    // send it to, the page finds the alert by itself.
+    if (page) page.postMessage(data);
+    if (open) await open.focus();
   })());
 });
 `;
 
 // Chrome installs a page that has a name, a start address, a display mode, and
-// an icon. The scope is the whole gate, so that the approval page of task 2.5e
-// belongs to the same installed app.
+// an icon. The scope is the whole gate, so that the approval page belongs to the
+// same installed app.
 const MANIFEST = JSON.stringify({
   id: "/setup",
   name: "Phone gate",

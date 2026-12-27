@@ -5,6 +5,7 @@ export interface WorkerSettings {
   REQUEST_CREDENTIAL?: string;
   SPEND_CREDENTIAL?: string;
   OWNER_CREDENTIAL?: string;
+  ALERTS?: string;
   NTFY_TOPIC?: string;
   NTFY_TOKEN?: string;
   NTFY_SERVER?: string;
@@ -37,12 +38,17 @@ export function readConfig(env: WorkerSettings) {
   const webhookSecret = secret("WEBHOOK_SECRET");
   const requestCredential = secret("REQUEST_CREDENTIAL");
   const spendCredential = secret("SPEND_CREDENTIAL");
-  // Only setting up a phone needs it, so without it only that is closed.
+  // Which way alerts go (ADR 0009). There is no second choice if that way fails.
+  // A phone's keyboard likes to add a capital letter or a space.
+  const alerts = env.ALERTS === undefined ? "ntfy" : env.ALERTS.trim().toLowerCase();
+  if (alerts !== "ntfy" && alerts !== "chrome") throw new Error("ALERTS must be chrome or ntfy, or not be there at all");
+  // Without it, only the pages for a phone are closed, unless alerts need them.
   const ownerCredential = env.OWNER_CREDENTIAL === undefined ? undefined : secret("OWNER_CREDENTIAL");
-  // Messages to the phone hold working Approve links, so whoever knows the
+  if (alerts === "chrome" && ownerCredential === undefined) throw new Error("ALERTS is chrome, so OWNER_CREDENTIAL must be set too");
+  // Messages to ntfy hold working Approve links, so whoever knows the
   // topic can approve. It is a secret like the others.
-  const topic = secret("NTFY_TOPIC");
-  if (!/^[-_A-Za-z0-9]{1,64}$/.test(topic)) {
+  const topic = alerts === "chrome" && env.NTFY_TOPIC === undefined ? undefined : secret("NTFY_TOPIC");
+  if (topic !== undefined && !/^[-_A-Za-z0-9]{1,64}$/.test(topic)) {
     throw new Error("NTFY_TOPIC must have only letters, digits, - and _, and at most 64 characters, or ntfy refuses it");
   }
   const token = env.NTFY_TOKEN === undefined ? undefined : secret("NTFY_TOKEN");
@@ -51,12 +57,9 @@ export function readConfig(env: WorkerSettings) {
   if (new Set(all).size !== all.length) {
     throw new Error("WEBHOOK_SECRET, REQUEST_CREDENTIAL, SPEND_CREDENTIAL, OWNER_CREDENTIAL, NTFY_TOPIC, and NTFY_TOKEN must all be different");
   }
-  const ntfy: NtfyConfig = {
-    server: httpsOrigin("NTFY_SERVER", env.NTFY_SERVER ?? "https://ntfy.sh"),
-    topic,
-    token,
-    publicBaseUrl: httpsOrigin("PUBLIC_BASE_URL", env.PUBLIC_BASE_URL),
-    secret: webhookSecret,
-  };
-  return { webhookSecret, requestCredential, spendCredential, ownerCredential, ntfy };
+  const publicBaseUrl = httpsOrigin("PUBLIC_BASE_URL", env.PUBLIC_BASE_URL);
+  const server = httpsOrigin("NTFY_SERVER", env.NTFY_SERVER ?? "https://ntfy.sh");
+  // Null means that alerts go through Chrome, and then nothing here can reach ntfy.
+  const ntfy: NtfyConfig | null = alerts === "chrome" ? null : { server, topic: topic!, token, publicBaseUrl, secret: webhookSecret };
+  return { webhookSecret, requestCredential, spendCredential, ownerCredential, publicBaseUrl, ntfy };
 }

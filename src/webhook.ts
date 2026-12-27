@@ -1,39 +1,50 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { ApprovalStore } from "./approvals.js";
-import { verifyDecision } from "./sign.js";
+import { describeAction, describeSummary } from "./command.js";
+import { sameHex, signView, verifyDecision } from "./sign.js";
 
 export interface DecisionResult {
   status: number;
   message: string;
 }
 
+// Whether signatures of this kind work now: the ones made for a phone setup, or
+// ntfy's, which name none. The local server has no setups.
+type IsActive = (setup: string | undefined) => boolean;
+const onlyNtfy: IsActive = (setup) => setup === undefined;
+const inactive = (setup: string | undefined) => setup === undefined ? "ntfy links no longer work" : "this phone setup is not active";
+
+// A rejection that can be tied to a request is written to the audit log. Any
+// other is counted (ADR 0006). `by` is the setup that asked. Only a valid
+// signature proves which.
+const rejecter = (store: ApprovalStore, place: string, requestId: string) =>
+  (status: number, message: string, by?: string): DecisionResult => {
+    if (store.get(requestId)) {
+      store.refuseRequest(requestId, place, "rejected", message, by);
+    } else {
+      store.countRefusal(place, message.replaceAll(" ", "_"));
+    }
+    return { status, message };
+  };
+
 // Pure handler: applies a decision only if the signature checks out and the
-// request is still pending. A rejection that can be tied to a request is written
-// to the audit log. Any other is counted (ADR 0006).
+// request is still pending.
 //
 // A signature made for a phone setup names it, and works only while that setup
-// is active (ADR 0011). ntfy's name none. The local server has no setups.
+// is active (ADR 0011).
 export function handleDecision(
   store: ApprovalStore,
   secret: string,
   params: URLSearchParams,
   approverId: string,
-  isActiveSetup: (id: string) => boolean = () => false,
+  isActive: IsActive = onlyNtfy,
 ): DecisionResult {
   const requestId = params.get("request") ?? "";
   const decision = params.get("decision") ?? "";
   const expires = Number(params.get("expires"));
   const sig = params.get("sig") ?? "";
   const setup = params.get("setup") ?? undefined;
-  // `by` is the setup that answered. Only a valid signature proves which.
-  const reject = (status: number, message: string, by?: string): DecisionResult => {
-    if (store.get(requestId)) {
-      store.refuseRequest(requestId, "decide", "rejected", message, by);
-    } else {
-      store.countRefusal("decide", message.replaceAll(" ", "_"));
-    }
-    return { status, message };
-  };
+  const reject = rejecter(store, "decide", requestId);
 
   if (decision !== "approved" && decision !== "denied") {
     return reject(400, "unknown decision");
@@ -41,9 +52,7 @@ export function handleDecision(
   if (!Number.isFinite(expires) || !verifyDecision(secret, requestId, decision, expires, sig, setup)) {
     return reject(403, "invalid signature");
   }
-  if (setup !== undefined && !isActiveSetup(setup)) {
-    return reject(409, "this phone setup is not active", setup);
-  }
+  if (!isActive(setup)) return reject(409, inactive(setup), setup);
   const req = store.get(requestId);
   if (!req) return reject(404, "unknown request");
   if (store.effectiveStatus(req) !== "pending") {
@@ -53,6 +62,28 @@ export function handleDecision(
     return reject(409, "could not record decision", setup);
   }
   return { status: 200, message: `recorded: ${decision}` };
+}
+
+// Pure handler: gives the page on the phone the whole text of one request, as
+// JSON. It changes nothing, and never gives out a signature (ADR 0009).
+export function handleView(store: ApprovalStore, secret: string, params: URLSearchParams, isActive: IsActive): DecisionResult {
+  const requestId = params.get("request") ?? "";
+  const expires = Number(params.get("expires"));
+  const setup = params.get("setup") ?? "";
+  const reject = rejecter(store, "approve", requestId);
+
+  if (!Number.isFinite(expires) || !sameHex(params.get("sig") ?? "", signView(secret, requestId, expires, setup))) {
+    return reject(403, "invalid view signature");
+  }
+  if (!isActive(setup)) return reject(409, inactive(setup), setup);
+  const req = store.get(requestId);
+  if (!req) return reject(404, "unknown request");
+  return {
+    status: 200,
+    message: JSON.stringify({
+      status: store.effectiveStatus(req), action: describeAction(req.action), summary: describeSummary(req.action), expires: req.expiresAt, now: Date.now(),
+    }),
+  };
 }
 
 export function createWebhookServer(store: ApprovalStore, secret: string, approverId: string): Server {
