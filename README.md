@@ -81,7 +81,7 @@ The hosted gate can merge by itself, with its own GitHub App. The agent asks wit
 
 1. The gate asks GitHub whether that pull request is ready: open, not a draft, not from a fork, into `main`, no conflict, this commit as its newest, and the checks that the settings name passed. If not, the owner is not asked.
 2. The page on the phone shows the request, and what GitHub says about it.
-3. After Approve, the gate checks again, spends the approval, and merges. The page says how it ended, and `check_approval` says it in `merge`.
+3. After Approve, the gate checks again, spends the approval, and merges. The page says how it ended, and `check_approval` says it in `merge`: merged, not merged and why, or not known, if GitHub's answer was lost.
 
 The merge commit has the owner's name and email. `/spend` refuses such an approval, with the reason `wrong_executor`. On a private repository on GitHub's free plan, nothing stops someone with write access from merging around the gate (ADR 0013).
 
@@ -155,7 +155,7 @@ These five are for merging. Without any of them, merging is off. If one is missi
 |---|---|
 | `GITHUB_APP_ID` | The App's Client ID, or its App ID |
 | `GITHUB_APP_PRIVATE_KEY` | The whole text of the App's key file. It may be on one line. A secret |
-| `MERGE_REPOS` | Which repositories, and the checks each needs: `owner/one: test, lint; owner/two: build`. At least one check each, reported by GitHub Actions |
+| `MERGE_REPOS` | Which repositories, and the checks each needs: `owner/one: test, lint; owner/two: build`. At least one check each, reported by GitHub Actions, by the job's name alone |
 | `MERGE_NAME`, `MERGE_EMAIL` | The author and committer of every merge commit |
 
 The credentials, `WEBHOOK_SECRET`, `NTFY_TOPIC`, and `NTFY_TOKEN` if set, must each be at least 32 characters with no spaces, and all different. `openssl rand -hex 32` makes a good one; run it once for each. If anything is missing, weak, or shared, the Worker refuses everything with status 503 (`/health` says `not configured`), and its log names the setting without showing the value.

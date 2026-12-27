@@ -191,10 +191,11 @@ export class Merger {
     const moved = await repo.moveMain(merge);
     if (moved === "moved") return { result: "merged" };
     if (moved === "refused") return { result: "not_merged", reason: "main changed in the meantime, or GitHub did not allow this merge" };
-    // The answer is lost. Asking is safe, trying again is not.
+    // The answer is lost. Asking is safe, trying again is not. If `main` does not
+    // have the commit, the call may only be late, so that is not a "not merged".
     try {
       return await repo.mainContains(commit) ? { result: "merged" }
-        : { result: "not_merged", reason: "GitHub's answer was lost, and main did not have the commit afterwards. Look at the pull request first" };
+        : { result: "unknown", reason: "GitHub's answer was lost, and main did not have the commit when the gate looked" };
     } catch {
       return { result: "unknown", reason: "GitHub's answer was lost" };
     }

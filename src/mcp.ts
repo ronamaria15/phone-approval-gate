@@ -34,17 +34,23 @@ export function createMcpServer(store: ApprovalStore, notifier: Notifier | null,
     async ({ type, target, params, summary, ttl_minutes, idempotency_key }) => {
       const action = { type, target, params, summary };
       const ttlMs = (ttl_minutes ?? DEFAULT_TTL_MINUTES) * 60_000;
-      // GitHub is asked before the owner is. A retry brings no new question, so
-      // it needs no new answer either.
+      const refuse = (reason: string, text: string) => {
+        store.countRefusal("mcp", reason);
+        return { isError: true, content: [{ type: "text" as const, text }] };
+      };
+      // GitHub is asked before the owner is, but not for a request that is over
+      // the limit anyway: GitHub limits the App's calls too. A retry brings no
+      // new question, so it needs no new answer either.
       let facts: MergeFacts | undefined;
       if (merger && type === MERGE_TYPE && !(idempotency_key && store.hasKey(idempotency_key))) {
         try {
+          store.requireRoom();
           facts = await merger.check(action);
         } catch (err) {
+          if (err instanceof LimitReached) return refuse(err.reason, err.message);
           const reason = err instanceof NotMerged ? err.message : "the gate had an error";
-          store.countRefusal("mcp", "merge_not_possible");
           log(`did not ask for a merge: ${reason}`);
-          return { isError: true, content: [{ type: "text", text: `The owner was not asked: ${reason}` }] };
+          return refuse("merge_not_possible", `The owner was not asked: ${reason}`);
         }
       }
       let request;
@@ -56,11 +62,7 @@ export function createMcpServer(store: ApprovalStore, notifier: Notifier | null,
           request = store.create(action, ttlMs, null, facts);
         }
       } catch (err) {
-        store.countRefusal("mcp", err instanceof LimitReached ? err.reason : "not_created");
-        return {
-          isError: true,
-          content: [{ type: "text", text: (err as Error).message }],
-        };
+        return refuse(err instanceof LimitReached ? err.reason : "not_created", (err as Error).message);
       }
 
       // "notification_sent" is true only when this call sent a push. A reused

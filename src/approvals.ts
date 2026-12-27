@@ -218,17 +218,23 @@ export class ApprovalStore {
     return this.db.transaction(() => this.insert(action, ttlMs, idempotencyKey, facts));
   }
 
-  private insert(action: Action, ttlMs: number, idempotencyKey: string | null, facts?: MergeFacts): ApprovalRequest {
-    requireShowable(action);
-    const createdAt = this.now();
-    // Every new request reaches the owner's phone. A flood of them makes a
-    // mistaken Approve more likely, so the database is asked, not the agent.
+  // Throws if there were too many new requests. Each one reaches the owner's
+  // phone, and a flood of them makes a mistaken Approve more likely, so the
+  // database is asked, not the agent. insert() always calls this. Calling it
+  // earlier as well only saves work.
+  requireRoom(now = this.now()): void {
     for (const { count, withinMs } of MAX_NEW_REQUESTS) {
       const [row] = this.db.all<{ created_at: number }>("SELECT created_at FROM requests ORDER BY rowid DESC LIMIT 1 OFFSET ?", count - 1);
-      if (row && row.created_at > createdAt - withinMs) {
+      if (row && row.created_at > now - withinMs) {
         throw new LimitReached("too_many_requests", `too many new requests: at most ${count} every ${withinMs === HOUR_MS ? "hour" : "24 hours"}. Try again later`);
       }
     }
+  }
+
+  private insert(action: Action, ttlMs: number, idempotencyKey: string | null, facts?: MergeFacts): ApprovalRequest {
+    requireShowable(action);
+    const createdAt = this.now();
+    this.requireRoom(createdAt);
     const id = randomUUID();
     const hash = hashAction(action);
     this.db.all(`INSERT INTO requests

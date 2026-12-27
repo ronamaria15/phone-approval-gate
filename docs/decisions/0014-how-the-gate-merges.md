@@ -2,6 +2,7 @@
 
 - **Status:** Accepted when the owner merges this
 - **Date:** 2026-12-27
+- **Changes:** points 7 and 9 of ADR 0013, for a merge whose answer was lost (point 16 below)
 
 ## Context
 
@@ -43,13 +44,15 @@ Facts marked [G] were read on 2026-12-27 in the source of GitHub's own documenta
 13. **The page adds what GitHub said to the first box,** each line named as GitHub's, with unusual characters escaped, because others can write a title.
 14. **The merge commit's message has only the number and the request's id.** The title is left out: its author could close issues or skip a deploy with words like `[skip ci]`.
 15. **`check_approval` adds `merge`** with `merged`, `running`, `not_merged` and a reason, or `unknown`. All reasons are the gate's own words, with at most a status number from GitHub.
+16. **"Not merged" is said only when it is certain.** If GitHub's answer to the last call, the one that moves `main`, is lost, the gate looks once whether `main` has the commit. If it does, the outcome is "merged". If it does not, or GitHub does not answer that either, the outcome is "not known", because the call may only be late. The outcome is saved for good, so a wrong one could never be corrected.
 
 ## Limits and risks
 
-- **A pull request can change its own checks,** because its workflows are part of it. "Checks passed" is not a review.
+- **Anyone with write access can fake a check, for any commit.** A pull request can change its own checks, because its workflows are part of it. A workflow on any other branch can do it too: if its token has `checks: write`, it can create a check run ([GitHub's documentation](https://docs.github.com/en/actions/concepts/security/github_token), checked 2026-12-27 in [its source](https://github.com/github/docs/blob/main/content/actions/concepts/security/github_token.md)) with the name that the gate looks for, marked as passed, for any commit. GitHub Actions is then the app that reported it, and the newest run wins, so the gate accepts it, even over a real failure. We did not try this. On the free plan it adds no power today, because write access is already enough to merge around the gate. **It matters once task 3.3 makes the gate the only way into `main`.** From then on, "Checks passed" on the phone does not prove that the tests ran, and it is never a review.
 - **The branch must be called `main`,** in every repository on the list.
 - **The API version is fixed** to 2022-11-28. GitHub supports a version for at least 24 months after the next one [G], which came out on 2026-03-10. After that, GitHub would refuse, so the gate would stop merging until it is updated.
-- **If the answer to the last call is lost, the change can still arrive after the gate looked.** The gate then says "not merged", and to look at the pull request first. A new request cannot merge the same commit twice, because the gate refuses a commit that `main` already has.
+- **If the answer to the last call is lost, the change can still arrive after the gate looked.** The gate then says "not known", and to look at the pull request first, even if the call never arrives. Nothing corrects that entry later. A new request cannot merge the same commit twice, because the gate refuses a commit that `main` already has.
+- **Whoever has `REQUEST_CREDENTIAL` can still make the gate call GitHub.** Past the limit on new requests (ADR 0007), the gate refuses before it asks GitHub. But a pull request that is not ready creates no request, so it does not count towards that limit. Many such attempts could use up the calls that GitHub allows the App, and then nothing merges until GitHub allows more. Nothing can merge wrongly because of it. Replace the credential.
 - **Refusals before the owner is asked are counted, not listed,** as `merge_not_possible`, because no request exists yet. The Worker's log has the reason.
 - Reading the key and signing took 0.67 ms on average, over 300 (measured on the build machine, not on Cloudflare), of the Free plan's 10 ms.
 

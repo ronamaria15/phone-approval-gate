@@ -322,7 +322,7 @@ In Cloudflare, open the Worker, then **Settings > Variables and Secrets > Add**.
 
 The email becomes part of every merge commit. Whoever can read a repository can read it there, so everyone can once the repository is public.
 
-In `MERGE_REPOS`, the names after the colon are the checks that must pass. Write each exactly as the pull request shows it, with the same capitals, but only the part before a space and `(pull_request)` **(?)**. Put `;` between repositories:
+In `MERGE_REPOS`, the names after the colon are the checks that must pass. The pull request shows each as `workflow / job (pull_request)`, but the gate needs the job's name alone. So write only the part after the last ` / ` and before ` (pull_request)`, with the same capitals. For example, `Test / test (pull_request)` becomes `test`, and `Commit email / commit-email (pull_request)` becomes `commit-email`. If a job runs a workflow from another file, its own name contains ` / `, as in `build / linux`. Then leave out only the workflow's name at the front **(?)**. Put `;` between repositories:
 
 ```
 your-name/phone-agent-gate: test, commit-email; your-name/journal: build
@@ -363,7 +363,7 @@ Claude hears the same reasons, some before you are even asked. After any of thes
 | `this repository is not on the gate's list` | Add it to `MERGE_REPOS`, and to the App |
 | `the App is not installed on this repository, or its id or key is wrong` | Compare `GITHUB_APP_ID`, look at the App's repositories, or make a new key |
 | `the App may lack a permission` | Compare the three permissions. After a change, GitHub asks you to accept it for the installation **(?)** |
-| `the check ... did not run on this commit` | Compare the name in `MERGE_REPOS` with the pull request. Or the check has not started yet |
+| `the check ... did not run on this commit` | Compare the name in `MERGE_REPOS` with the pull request, but use only the part after the last ` / ` and before ` (pull_request)`: `Test / test (pull_request)` becomes `test`. Or the check has not started yet |
 | `main changed in the meantime, or GitHub did not allow this merge` | Ask again. If it repeats, and the pull request changes files in `.github/workflows`, merge it by hand on GitHub: the App may not change those **(?)** |
 | `GitHub did not answer`, or `answered with status` | Wait and ask again. If it repeats, tell Claude the number |
 | `GitHub has not finished checking for conflicts` | Ask again in a minute |

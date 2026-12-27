@@ -268,7 +268,7 @@ test("the spend is saved before GitHub is changed, and a lost answer never merge
   const cases: [string, { before?: Hook; after?: Hook }, RegExp, string, boolean][] = [
     ["the answer to the merge is lost", { after: ({ method }) => method === "PATCH" ? hang() : undefined }, /MERGED into main\.$/, "merged", true],
     ["an error hides the merge", { after: ({ method }) => method === "PATCH" ? new Response("github-error-text", { status: 502 }) : undefined }, /MERGED into main\.$/, "merged", true],
-    ["the merge never arrived", { before: ({ method }) => method === "PATCH" ? hang() : undefined }, /NOT merged: GitHub's answer was lost, and main did not have/, "not_merged", false],
+    ["the merge never arrived", { before: ({ method }) => method === "PATCH" ? hang() : undefined }, /NOT KNOWN whether it was merged: GitHub's answer was lost, and main did not have the commit when the gate looked\. Look at the pull request/, "unknown", false],
     ["nobody can say", { after: ({ method, path }) => method === "PATCH" || path.endsWith("...main") ? hang() : undefined }, /NOT KNOWN whether it was merged: /, "unknown", true],
     ["the commit was not made", { before: ({ method, path }) => method === "POST" && path.endsWith("/git/commits") ? hang() : undefined }, /NOT merged: GitHub did not answer/, "not_merged", false],
   ];
@@ -298,6 +298,32 @@ test("the spend is saved before GitHub is changed, and a lost answer never merge
     assert.equal((await gate.decide(gate.read(), "approved")).status, 409, name);
     assert.equal(github.changes().length, changes, name);
   }));
+});
+
+test("a merge that arrives after the gate looked was never called not merged", async (t) => {
+  const github = fakeGitHub(t);
+  const gate = gateFor(t, github);
+  await gate.setUp();
+  const commit = github.open(1);
+  const before = github.main();
+  const asked = await gate.askMerge(1, commit);
+  // The call gets lost on its way to GitHub, and is only late.
+  let late = "";
+  github.before = ({ method, body }) => { if (method === "PATCH") { late = body.sha; return new Promise<Response>(() => {}); } };
+  const { text } = await gate.decide(gate.read(), "approved");
+  assert.match(github.calls.at(-1)!.path, /\/compare\/\w+\.\.\.main$/); // the gate looked,
+  assert.equal(github.main(), before); // and main did not have it
+  github.git(["update-ref", "refs/heads/main", late, before]);
+
+  assert.match(text, /NOT KNOWN whether it was merged/);
+  assert.doesNotMatch(text, /NOT merged/);
+  const reason = "GitHub's answer was lost, and main did not have the commit when the gate looked";
+  assert.deepEqual(await gate.check(asked), { result: "approved", merge: { result: "unknown", reason } });
+  assert.deepEqual(await gate.outcomes(), [{ result: "unknown", reason }]);
+  // Asking again is safe: the same commit is not merged a second time.
+  github.before = undefined;
+  assert.match(await gate.askText(1, commit), /main already has this commit/);
+  assert.equal(github.main(), late);
 });
 
 test("if the gate stops in the middle, it says so, and does not merge when it is back", { timeout: 60_000 }, async (t) => {
@@ -516,4 +542,32 @@ test("two approvals for the same pull request merge it once", async (t) => {
   const answers = await Promise.all(gate.pushes.map((push) => gate.decide(gate.read(push), "approved")));
   assert.equal(answers.filter(({ text }) => /MERGED/.test(text)).length, 1);
   assert.equal(github.git(["rev-list", "--count", "--merges", "main"]), "1");
+});
+
+test("past the limit on new requests, GitHub is not asked, and the refusal is counted", async (t) => {
+  const github = fakeGitHub(t);
+  const gate = gateFor(t, github);
+  await gate.setUp();
+  const commit = github.open(1);
+  const refused = async () => gate.sql("SELECT place, reason, count FROM refusals");
+  const args = { type: "merge_pr", target: "Owner-1/My.repo#1", params: { commit }, summary: "s", idempotency_key: "one-attempt" };
+  const first = JSON.parse(await gate.call("request_approval", args));
+  for (let i = 0; i < 3; i++) await gate.ask();
+
+  // The limit is reached while GitHub is asked: it is checked again at the end.
+  github.before = async ({ path }) => { if (path.includes("/pulls/")) { github.before = undefined; await gate.ask(); } };
+  assert.match(await gate.askText(1, commit), /^too many new requests/);
+  assert.deepEqual(await refused(), [{ place: "mcp", reason: "too_many_requests", count: 1 }]);
+
+  // From now on, nobody can use up what GitHub allows the App.
+  const calls = github.calls.length;
+  for (let i = 0; i < 3; i++) assert.match(await gate.askText(1, commit), /^too many new requests/);
+  assert.match(await gate.call("request_approval", { ...args, idempotency_key: "another-attempt" }), /^too many new requests/);
+  assert.equal(github.calls.length, calls);
+  assert.deepEqual(await refused(), [{ place: "mcp", reason: "too_many_requests", count: 5 }]);
+  assert.equal((await gate.sql("SELECT id FROM requests")).length, 5);
+
+  // A retry is not a new request.
+  assert.equal(JSON.parse(await gate.call("request_approval", args)).request_id, first.request_id);
+  assert.equal(github.calls.length, calls);
 });
