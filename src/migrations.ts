@@ -92,3 +92,10 @@ export const VERSION_5 = `
     SELECT RAISE(ABORT, 'the push key is made once');
   END;
 `;
+
+// ADR 0014: finds what the log says about one merge without reading the rest
+// of it, and allows one entry of each kind for a request.
+export const VERSION_6 = `
+  CREATE UNIQUE INDEX events_merge ON events (request_id, event)
+  WHERE event IN ('merge_ready', 'merge_ended');
+`;

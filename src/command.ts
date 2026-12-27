@@ -29,7 +29,7 @@ export function commandOf(params: Record<string, unknown>): Command | null {
 
 // As JSON, with every character outside printable ASCII escaped, so nothing can
 // hide on the phone screen.
-function visible(value: unknown): string {
+export function visible(value: unknown): string {
   return JSON.stringify(value).replace(/[^\x20-\x7e]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
 }
 

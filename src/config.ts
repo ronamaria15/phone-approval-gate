@@ -10,6 +10,13 @@ export interface WorkerSettings {
   NTFY_TOKEN?: string;
   NTFY_SERVER?: string;
   PUBLIC_BASE_URL?: string;
+  // For merging. merge.ts reads these, because without them, or with a wrong
+  // one, everything else still works (ADR 0014).
+  GITHUB_APP_ID?: string;
+  GITHUB_APP_PRIVATE_KEY?: string;
+  MERGE_REPOS?: string;
+  MERGE_NAME?: string;
+  MERGE_EMAIL?: string;
 }
 
 // No spaces or line breaks: a header would drop them, so two secrets that look

@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { commandOf, requireShowable } from "./command.js";
 import type { GateDatabase } from "./database.js";
+import type { MergeFacts, MergeState } from "./merge.js";
 
 // An action is structured data, not free text. The agent describes exactly
 // what it wants to do; the approval is bound to that exact description.
@@ -28,10 +29,10 @@ export interface ApprovalRequest {
 
 export type ConsumeResult =
   | { result: "consumed" }
-  | { result: "refused"; reason: "not_found" | "hash_mismatch" | "not_approved" | "already_consumed" | "expired" | "no_command" };
+  | { result: "refused"; reason: "not_found" | "hash_mismatch" | "not_approved" | "already_consumed" | "expired" | "no_command" | "wrong_executor" };
 
 export type CheckResult =
-  | { result: "approved" }
+  | { result: "approved"; merge?: MergeState } // `merge` only if the gate itself merges
   | { result: "pending" }
   | { result: "denied" }
   | { result: "expired" }
@@ -46,6 +47,9 @@ const MAX_EVENTS_PER_HOUR = 1200;
 // Each refusal is logged alone this many times a day. After that, in blocks.
 const FULL_DETAIL = 100;
 const LARGEST_BLOCK = 1_000_000;
+// The gate never begins a merge later than this after the owner's answer, and
+// one takes less than half of it. So after this, none can still be running.
+const MERGE_ENDS_WITHIN_MS = 60_000;
 
 export class LimitReached extends Error {
   constructor(readonly reason: "too_many_requests" | "too_many_calls", message: string) {
@@ -208,11 +212,13 @@ export class ApprovalStore {
     return row !== undefined && row.at > this.now() - HOUR_MS;
   }
 
-  create(action: Action, ttlMs: number, idempotencyKey: string | null = null): ApprovalRequest {
-    return this.db.transaction(() => this.insert(action, ttlMs, idempotencyKey));
+  // `facts` are there only if the gate asked GitHub first, and will merge this
+  // itself. No other request can ever merge (ADR 0014).
+  create(action: Action, ttlMs: number, idempotencyKey: string | null = null, facts?: MergeFacts): ApprovalRequest {
+    return this.db.transaction(() => this.insert(action, ttlMs, idempotencyKey, facts));
   }
 
-  private insert(action: Action, ttlMs: number, idempotencyKey: string | null): ApprovalRequest {
+  private insert(action: Action, ttlMs: number, idempotencyKey: string | null, facts?: MergeFacts): ApprovalRequest {
     requireShowable(action);
     const createdAt = this.now();
     // Every new request reaches the owner's phone. A flood of them makes a
@@ -231,6 +237,7 @@ export class ApprovalStore {
       id, action.type, action.target, canonical(action.params), action.summary, hash,
       idempotencyKey, createdAt, createdAt + ttlMs);
     this.logEvent(id, null, "requested", { type: action.type, target: action.target, idempotency_key: idempotencyKey });
+    if (facts) this.logEvent(id, null, "merge_ready", facts);
     // The phone and the executor both get the stored action. It must be the one
     // that was asked for, and throwing here undoes the insert.
     const stored = this.get(id)!;
@@ -241,7 +248,7 @@ export class ApprovalStore {
   // ADR 0002: the same key and action returns the existing request, so a
   // retry does not create a second question. A key reused for a different
   // action is rejected, never silently matched to the wrong request.
-  createWithKey(action: Action, ttlMs: number, key: string): { request: ApprovalRequest; reused: boolean } {
+  createWithKey(action: Action, ttlMs: number, key: string, facts?: MergeFacts): { request: ApprovalRequest; reused: boolean } {
     const outcome = this.db.transaction(() => {
       const [row] = this.db.all<RequestRow>("SELECT * FROM requests WHERE idempotency_key = ?", key);
       if (row) {
@@ -257,10 +264,41 @@ export class ApprovalStore {
         this.logEvent(row.id, null, "reused", { idempotency_key: key });
         return { request: toRequest(row), reused: true };
       }
-      return { request: this.insert(action, ttlMs, key), reused: false };
+      return { request: this.insert(action, ttlMs, key, facts), reused: false };
     });
     if (outcome instanceof Error) throw outcome;
     return outcome;
+  }
+
+  hasKey(key: string): boolean {
+    return this.db.all("SELECT 1 FROM requests WHERE idempotency_key = ?", key).length > 0;
+  }
+
+  private mergeEvent<T>(id: string, event: "merge_ready" | "merge_ended"): T | undefined {
+    const [row] = this.db.all<{ detail_json: string }>(`SELECT detail_json FROM events INDEXED BY events_merge
+        WHERE event IN ('merge_ready', 'merge_ended') AND request_id = ? AND event = ?`, id, event);
+    return row && JSON.parse(row.detail_json) as T;
+  }
+
+  mergeFacts(id: string): MergeFacts | undefined {
+    return this.mergeEvent(id, "merge_ready");
+  }
+
+  endMerge(id: string, outcome: MergeState): void {
+    this.logEvent(id, null, "merge_ended", outcome);
+  }
+
+  // How the merge of an approved request ended, if the gate merges it. If the
+  // gate stopped in between, there is no entry. Whether the approval was spent
+  // then says what can have happened.
+  mergeState(req: ApprovalRequest): MergeState | undefined {
+    if (req.status !== "approved" || !this.mergeFacts(req.id)) return undefined;
+    const ended = this.mergeEvent<MergeState>(req.id, "merge_ended");
+    if (ended) return ended;
+    if (this.now() < req.decidedAt! + MERGE_ENDS_WITHIN_MS) return { result: "running" };
+    return req.consumedAt === undefined
+      ? { result: "not_merged", reason: "the gate stopped before it began" }
+      : { result: "unknown", reason: "the gate stopped before it could save the result" };
   }
 
   get(id: string): ApprovalRequest | undefined {
@@ -289,13 +327,29 @@ export class ApprovalStore {
   // WHERE clause and the trigger both guard against a second use. An executor
   // that can only run commands says so, and then an approval without one is
   // refused and not used up.
+  // An approval that the gate itself merges from is refused here too, and one
+  // that it does not merge from is refused by consumeForMerge.
   consume(id: string, hash: string, commandOnly = false): ConsumeResult {
+    return this.spend(id, hash, commandOnly, false);
+  }
+
+  consumeForMerge(id: string, hash: string): ConsumeResult {
+    return this.spend(id, hash, false, true);
+  }
+
+  private spend(id: string, hash: string, commandOnly: boolean, forMerge: boolean): ConsumeResult {
     const now = this.now();
     return this.db.transaction((): ConsumeResult => {
       const [row] = this.db.all<RequestRow>("SELECT * FROM requests WHERE id = ?", id);
       if (!row) {
         this.countRefusal("spend", "not_found");
         return { result: "refused", reason: "not_found" };
+      }
+      const late = forMerge && (row.decided_at ?? 0) + MERGE_ENDS_WITHIN_MS <= now;
+      if (forMerge !== (this.mergeFacts(id) !== undefined) || late) {
+        const reason = late ? "expired" : "wrong_executor";
+        this.refuseRequest(id, "spend", "refused", reason);
+        return { result: "refused", reason };
       }
       if (commandOnly && !commandOf(JSON.parse(row.params_json))) {
         this.refuseRequest(id, "spend", "refused", "no_command");
@@ -343,7 +397,8 @@ export class ApprovalStore {
         ? { result: "hash_mismatch" }
         : (() => {
             const status = this.effectiveStatus(req);
-            if (status === "approved") return { result: "approved" };
+            const merge = this.mergeState(req);
+            if (status === "approved") return merge ? { result: "approved", merge } : { result: "approved" };
             if (status === "denied") return { result: "denied" };
             if (status === "expired") return { result: "expired" };
             return { result: "pending" };

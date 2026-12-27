@@ -10,6 +10,7 @@ export { AttackCheck, default } from "../worker.js";
 
 export class Gate extends DeployedGate {
   protected pushLimitMs = 1000;
+  protected mergeTimes = { beforeSpendMs: 3000, callMs: 1000, pauseMs: 50 };
   // Work passed to waitUntil. The simulator lets other work finish too when the
   // caller is gone, so only this shows what Cloudflare was asked to keep.
   private kept: { done: boolean }[];

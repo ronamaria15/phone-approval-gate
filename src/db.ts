@@ -1,8 +1,8 @@
 import { DatabaseSync } from "node:sqlite";
 import type { GateDatabase } from "./database.js";
-import { VERSION_3, VERSION_4, VERSION_5 } from "./migrations.js";
+import { VERSION_3, VERSION_4, VERSION_5, VERSION_6 } from "./migrations.js";
 
-export const SCHEMA_VERSION = 5;
+export const SCHEMA_VERSION = 6;
 
 // Opens the database and applies the schema once, tracked by user_version.
 // Foreign keys are enforced; the audit log is protected by triggers.
@@ -81,6 +81,7 @@ export function openDatabase(path: string, ownerId: string, ownerName: string): 
   if (user_version < 3) db.exec(`BEGIN; ${VERSION_3} PRAGMA user_version = 3; COMMIT;`);
   if (user_version < 4) db.exec(`BEGIN; ${VERSION_4} PRAGMA user_version = 4; COMMIT;`);
   if (user_version < 5) db.exec(`BEGIN; ${VERSION_5} PRAGMA user_version = 5; COMMIT;`);
+  if (user_version < 6) db.exec(`BEGIN; ${VERSION_6} PRAGMA user_version = 6; COMMIT;`);
 
   db.prepare("INSERT OR IGNORE INTO users (id, display_name, created_at) VALUES (?, ?, ?)")
     .run(ownerId, ownerName, Date.now());

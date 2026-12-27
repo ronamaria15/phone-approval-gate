@@ -56,8 +56,8 @@ Ordered from what we'll build first to what we're aiming for.
 - **Phase 1, step 3 (done in code):** SQLite persistence, an append-only audit log, and a `users` table so every decision names its approver (ADR 0003).
 - **Phase 1, step 4 (done in code):** single-use approvals and an executor that runs an action only with a valid, unused approval (ADR 0004).
 - **Phase 2, hosting (in progress):** the same rules now also run on a Cloudflare Worker that stores requests and decisions in a Durable Object (ADR 0005). Remote agents can ask and check over HTTPS, and a remote executor can spend an approval (ADR 0006). Floods and oversized requests are limited (ADR 0007). Each merge deploys it once the tests pass, and a health check reports a bad deploy (ADR 0008). It is tested in Cloudflare's local simulator, and the owner has connected Cloudflare, following [docs/SETUP.md](docs/SETUP.md).
-- **Phase 2, alerts through Chrome (built, not yet tried on a real phone):** ntfy refused alerts from Cloudflare, so the gate can send them through Chrome (ADR 0009). The owner sets up one phone at `/setup` (ADR 0011) and chooses Chrome with the setting `ALERTS`. Tapping the alert opens a page of the gate that shows the whole request, with Approve and Deny (ADR 0012). Without the setting, ntfy works as before.
-- **Next:** the owner tests this on a phone (task 2.6). Then the first real gated action from a GitHub Action.
+- **Phase 2, alerts through Chrome (done, and tried by the owner on a real phone):** ntfy refused alerts from Cloudflare, so the gate can send them through Chrome (ADR 0009). The owner sets up one phone at `/setup` (ADR 0011) and chooses Chrome with the setting `ALERTS`. Tapping the alert opens a page of the gate that shows the whole request, with Approve and Deny (ADR 0012). Without the setting, ntfy works as before.
+- **First real gated action (built, not yet tried with the real GitHub):** the gate merges a pull request right after the owner approves it (ADR 0013 and ADR 0014). It stays off until the owner adds the settings, following Part 9 of [docs/SETUP.md](docs/SETUP.md) (task 3.2).
 
 ## Running a gated action
 
@@ -74,6 +74,16 @@ It runs only if the approval is approved, unexpired, unused, and matches the has
 Set `GATE_URL` to the hosted gate's address and `SPEND_CREDENTIAL` to its spend credential, then run the same command. The executor spends the approval over HTTPS and runs the action that comes back in the same answer, after checking it against the hash.
 
 If the gate cannot be reached, takes longer than 15 seconds, redirects, or answers in any unexpected way, nothing runs. It does not try again. If the answer to a successful spend was lost, that approval is used up, so ask for a new one. An action with no command is refused and not used up, because this executor only runs commands. The approved command never sees `SPEND_CREDENTIAL` in its environment.
+
+## Merging a pull request
+
+The hosted gate can merge by itself, with its own GitHub App. The agent asks with the type `merge_pr`, a target such as `owner/repo#14`, and the params `{"commit": "<the full id of the newest commit>"}`.
+
+1. The gate asks GitHub whether that pull request is ready: open, not a draft, not from a fork, into `main`, no conflict, this commit as its newest, and the checks that the settings name passed. If not, the owner is not asked.
+2. The page on the phone shows the request, and what GitHub says about it.
+3. After Approve, the gate checks again, spends the approval, and merges. The page says how it ended, and `check_approval` says it in `merge`.
+
+The merge commit has the owner's name and email. `/spend` refuses such an approval, with the reason `wrong_executor`. On a private repository on GitHub's free plan, nothing stops someone with write access from merging around the gate (ADR 0013).
 
 ## Configuration
 
@@ -104,7 +114,7 @@ Without `NTFY_TOPIC`, approvals are still created, but no phone notification is 
 | `POST /decide` | The phone's buttons | A signature for this answer. ntfy's buttons have it in the link. The approval page sends it as `Authorization: Signed ...`, which also names the phone setup, and works only while that setup is active |
 | `GET /approve`, and its script and style | You, by tapping an alert from Chrome | Nothing to open them, and opening decides nothing. They exist only while `OWNER_CREDENTIAL` is set |
 | `POST /approve/show` | That page, for the text of one request | Its own kind of signature, in the same header. It cannot approve or deny |
-| `GET /health` | The health check, or you in a browser | Nothing. It says whether the gate works, whether it was opened at its own `PUBLIC_BASE_URL`, and which commit is running |
+| `GET /health` | The health check, or you in a browser | Nothing. It says whether the gate works, whether it was opened at its own `PUBLIC_BASE_URL`, and which commit is running. Once a setting for merging exists, `merging` says whether merging is on |
 | `GET /attack-check` | The same | Nothing. It shows the result of fixed attacks on a separate test database |
 | `GET /setup`, and its script, service worker, manifest, and icons | You, in Chrome on the phone | Nothing to open them. They exist only while `OWNER_CREDENTIAL` is set |
 | `POST /setup/list`, `/setup/save` | That page, to list the phone setups and to add one | `Authorization: Bearer <OWNER_CREDENTIAL>` |
@@ -138,6 +148,15 @@ The rules are not written twice. `ApprovalStore` talks to a small interface in `
 | `NTFY_TOKEN` | no | Access token for ntfy |
 | `NTFY_SERVER` | no | Defaults to `https://ntfy.sh`. Must be `https://` |
 | `OWNER_ID`, `OWNER_NAME` | no | As in the table above |
+
+These five are for merging. Without any of them, merging is off. If one is missing or wrong, only merging stops, and `/health` says so. They also need `ALERTS=chrome`.
+
+| Setting | Purpose |
+|---|---|
+| `GITHUB_APP_ID` | The App's Client ID, or its App ID |
+| `GITHUB_APP_PRIVATE_KEY` | The whole text of the App's key file. It may be on one line. A secret |
+| `MERGE_REPOS` | Which repositories, and the checks each needs: `owner/one: test, lint; owner/two: build`. At least one check each, reported by GitHub Actions |
+| `MERGE_NAME`, `MERGE_EMAIL` | The author and committer of every merge commit |
 
 The credentials, `WEBHOOK_SECRET`, `NTFY_TOPIC`, and `NTFY_TOKEN` if set, must each be at least 32 characters with no spaces, and all different. `openssl rand -hex 32` makes a good one; run it once for each. If anything is missing, weak, or shared, the Worker refuses everything with status 503 (`/health` says `not configured`), and its log names the setting without showing the value.
 
@@ -182,7 +201,7 @@ npm install
 npm test
 ```
 
-The tests need Node 22.19 or later, because the Cloudflare simulator (`miniflare`) does. It runs on your computer and needs no Cloudflare account.
+The tests need Node 22.19 or later, because the Cloudflare simulator (`miniflare`) does. It runs on your computer and needs no Cloudflare account. They also need `git` and `bash`.
 
 ## Architecture (planned)
 

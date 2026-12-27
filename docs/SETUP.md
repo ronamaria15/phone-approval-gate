@@ -1,9 +1,10 @@
 # Setting up the gate from your phone
 
-These are the owner's steps for tasks 2.5a, 2.5d, and 2.6. You need an Android phone with Chrome, and a password manager. They are meant to work without a computer. Not all of them have been tried on a phone.
+These are the owner's steps for tasks 2.5a, 2.5d, 2.6, and 3.2. You need an Android phone with Chrome, and a password manager. They are meant to work without a computer. Not all of them have been tried on a phone.
 
 - **Your gate already runs, with ntfy?** Go to [If you already set up the gate with ntfy](#if-you-already-set-up-the-gate-with-ntfy). You do not need to repeat Parts 1 to 6.
-- **Starting from nothing?** Do Parts 1 to 8 in order.
+- **Your gate works with Chrome, and you want it to merge?** Go to [Part 9](#part-9-let-the-gate-merge-task-32).
+- **Starting from nothing?** Do Parts 1 to 8 in order. Part 9 is optional.
 
 How it works: Claude asks. The gate sends an alert to Chrome on your phone, which says only that something is waiting. You tap it, and a page of the gate shows the whole request with **Approve** and **Deny**. Nothing runs unless you press **Approve** there.
 
@@ -37,7 +38,7 @@ Save them under these names:
 |---|---|
 | `WEBHOOK_SECRET` | Signs the Approve and Deny buttons. Whoever has it can approve |
 | `REQUEST_CREDENTIAL` | Lets Claude ask and check |
-| `SPEND_CREDENTIAL` | Lets the merge workflow use an approval. Never give it to Claude |
+| `SPEND_CREDENTIAL` | Lets a program on another computer use an approval. Never give it to Claude |
 | `OWNER_CREDENTIAL` | Lets you set up your phone. Whoever has it can put their own phone in place of yours, and approve. **Never give it to Claude** |
 
 Do not make up a password yourself, and do not use a shorter one. The gate refuses everything if a secret is under 32 characters or used twice.
@@ -269,7 +270,107 @@ To tick a task or write a result in `docs/TASKS.md`, the simplest way is to ask 
 
 Either way, the change to `main` starts another deploy and another Health run. That is normal, and the run should pass.
 
-Claude sessions can now ask for approval through this connector. Until task 3.1 is done, an approval does not merge anything by itself.
+Claude sessions can now ask for approval through this connector. An approval does not merge anything by itself until you do Part 9.
+
+## Part 9: Let the gate merge (task 3.2)
+
+After this, one tap on **Approve** merges a pull request. The gate does it with its own GitHub App, which you create here. An App is an account for a program, with only the rights you give it.
+
+**On a private repository with GitHub's free plan, this does not stop a merge that goes around the gate.** GitHub enforces rules on `main` only for public repositories and paid plans ([GitHub's documentation](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/creating-rulesets-for-a-repository), checked 2026-12-27 in [its source](https://github.com/github/docs)). Anyone with write access, Claude included, can still merge directly. Only Claude's instructions tell it not to. Task 3.3 changes that.
+
+You need Chrome chosen (Part 7). GitHub's steps below come from the source of its documentation, read on 2026-12-27. Use Chrome, not the GitHub app. If a page is hard to use, turn on **Desktop site** in Chrome's menu.
+
+### Create the App
+
+1. On [github.com](https://github.com), tap your picture, then **Settings > Developer settings > GitHub Apps > New GitHub App** ([GitHub's guide](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/registering-a-github-app)).
+2. Fill in only this:
+
+   | Field | Value |
+   |---|---|
+   | GitHub App name | Any free name, at most 34 letters, such as `phone gate` and your initials |
+   | Homepage URL | Your GitHub profile's address |
+   | Webhook > **Active** | **off** |
+   | Where can this GitHub App be installed? | **Only on this account** |
+
+3. Under **Permissions > Repository permissions**, set exactly these three:
+
+   | Permission | Access |
+   |---|---|
+   | **Checks** | Read-only |
+   | **Contents** | **Read and write** |
+   | **Pull requests** | Read-only |
+
+   GitHub adds **Metadata: Read-only** by itself **(?)**. Leave everything else on **No access**, above all **Administration** and **Workflows**.
+4. Tap **Create GitHub App**. The page then shows a **Client ID**. Copy it into your password manager. It is not secret.
+
+### Install it on chosen repositories
+
+1. On the App's page, tap **Install App**, then **Install** next to your name ([GitHub's guide](https://docs.github.com/en/apps/using-github-apps/installing-your-own-github-app)).
+2. Choose **Only select repositories**, and select `phone-agent-gate`, and any other that the gate should merge. **Never All repositories.**
+3. Tap **Install**.
+
+### Add the settings that are not secret
+
+In Cloudflare, open the Worker, then **Settings > Variables and Secrets > Add**. Add these four with the type **Text**. Select **Deploy** only after the key below, or merging is off until then, which does no harm.
+
+| Name | Value |
+|---|---|
+| `GITHUB_APP_ID` | The Client ID |
+| `MERGE_REPOS` | `your-name/phone-agent-gate: test, commit-email` |
+| `MERGE_NAME` | Your name, as it should be on each merge |
+| `MERGE_EMAIL` | The Gmail address that your commits in this repository use |
+
+The email becomes part of every merge commit. Whoever can read a repository can read it there, so everyone can once the repository is public.
+
+In `MERGE_REPOS`, the names after the colon are the checks that must pass. Write each exactly as the pull request shows it, with the same capitals, but only the part before a space and `(pull_request)` **(?)**. Put `;` between repositories:
+
+```
+your-name/phone-agent-gate: test, commit-email; your-name/journal: build
+```
+
+Each repository needs at least one check that GitHub Actions runs, and its main branch must be called `main`. To add one later, also add it to the App: **Settings > Applications > Installed GitHub Apps > Configure**.
+
+### Add the key
+
+**Whoever has this key can change the code in the chosen repositories. Never send it to Claude, and never put it in a chat, a website that opens files, or a repository.** Do these steps without a break.
+
+1. On the App's page, tap **Credentials > Key pairs > New key** ([GitHub's guide](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/managing-private-keys-for-github-apps)). Older pages call it **Generate a private key**. Chrome downloads a file that ends in `.pem`.
+2. Open Android's **Files** app, then **Downloads**. Tap the file and open it with a text viewer **(?)**. If Android offers to install a certificate, cancel. If nothing opens it, rename the file so that it ends in `.txt`, and tap it again **(?)**.
+3. Select **all** the text and copy it. It starts with `-----BEGIN RSA PRIVATE KEY-----` and ends with `-----END RSA PRIVATE KEY-----`. Both lines are needed. It does not matter if the lines run together.
+4. In Cloudflare, add one more setting: type **Secret**, name `GITHUB_APP_PRIVATE_KEY`, and paste. **Check that the type is Secret.** Then select **Deploy**.
+5. Open `<your address>/health`. It should say `"status": "ok"` and `"merging": "on"`. If it says `off, because a setting is missing or wrong`, open the Worker's log (**Observability**), open `/health` again, and read the line that ends in `Refusing every merge`. It names the setting. Everything else in the gate goes on working.
+6. **Delete the file:** in the Files app, delete it from **Downloads**, and then from the **Trash** **(?)**. Copy some other text, so that the key is no longer the last thing you copied, and delete it from your keyboard's clipboard list if it has one **(?)**. You need no copy: if the key is ever lost, make a new one.
+
+`merging: on` means that the settings can be read. Only a real request shows whether GitHub accepts them.
+
+### Try it
+
+Ask Claude for three harmless pull requests, such as a corrected word. **Approve also deploys the gate**, because `main` does. Start a new chat, so that Claude sees the new instructions.
+
+1. **Approve.** Say: `Use Phone gate to ask for the merge of pull request #...`. The page shows the repository, the number, the commit, and under them what GitHub says: the title, the number of files, and the checks. Compare them with the pull request. Then press **Approve**. Within half a minute the page should say **Recorded: APPROVED. MERGED into main.** Then look at the pull request on GitHub. It should show as merged **(?)**, and the merge commit should have your name.
+2. **Deny.** Press **Deny** for the second. It stays open.
+3. **A newer commit.** Ask for the third, but do not answer. Let Claude push one more commit to it. Then press **Approve**. The page should say **NOT merged: the pull request has another newest commit**.
+
+After the first merge, wait until `/health` shows the new commit before you go on.
+
+### If a merge does not happen
+
+Claude hears the same reasons, some before you are even asked. After any of these, a new request is needed.
+
+| The reason | What to do |
+|---|---|
+| `merging is not set up, or a setting for it is wrong` | Look at `/health`, as in step 5 above |
+| `this repository is not on the gate's list` | Add it to `MERGE_REPOS`, and to the App |
+| `the App is not installed on this repository, or its id or key is wrong` | Compare `GITHUB_APP_ID`, look at the App's repositories, or make a new key |
+| `the App may lack a permission` | Compare the three permissions. After a change, GitHub asks you to accept it for the installation **(?)** |
+| `the check ... did not run on this commit` | Compare the name in `MERGE_REPOS` with the pull request. Or the check has not started yet |
+| `main changed in the meantime, or GitHub did not allow this merge` | Ask again. If it repeats, and the pull request changes files in `.github/workflows`, merge it by hand on GitHub: the App may not change those **(?)** |
+| `GitHub did not answer`, or `answered with status` | Wait and ask again. If it repeats, tell Claude the number |
+| `GitHub has not finished checking for conflicts` | Ask again in a minute |
+| **NOT KNOWN whether it was merged** | Look at the pull request, and at the newest commit on `main`, before you ask again |
+| **The merge is still running** | Tap **Try again** |
+
+To turn merging off, delete `GITHUB_APP_PRIVATE_KEY` in Cloudflare and select **Deploy**.
 
 ## If OWNER_CREDENTIAL leaks
 
@@ -288,10 +389,20 @@ Do this if someone else may have seen the secret, or if there is a setup you did
 |---|---|
 | `WEBHOOK_SECRET` | Whoever has it can approve. Do all the steps above, with a new `WEBHOOK_SECRET`. `OWNER_CREDENTIAL` can stay, but the phone must be set up again |
 | `REQUEST_CREDENTIAL` | It can only ask and check. Replace it in Cloudflare and in Claude's connector. Deny any request you do not know |
+| `GITHUB_APP_PRIVATE_KEY` | Do [the steps below](#if-the-apps-key-leaks) at once |
 | `SPEND_CREDENTIAL` | It can use up an approval, but not give one. Replace it in Cloudflare and wherever the executor has it |
 | `NTFY_TOPIC` | It matters only while `ALERTS` is not `chrome`. Then whoever has it can approve. Choose Chrome, or make a new one and subscribe to it |
 
 If you may have typed `OWNER_CREDENTIAL` on a copy of the page, also delete the link or message that took you there.
+
+### If the App's key leaks
+
+Whoever has the key can change the code of every repository that the App is installed on, without asking you.
+
+1. **Block the App now:** on GitHub, **Settings > Applications > Installed GitHub Apps > Configure > Suspend** ([GitHub's guide](https://docs.github.com/en/apps/using-github-apps/reviewing-and-modifying-installed-github-apps)). This matters, because deleting a key may not end the access tokens already made with it, and those last up to an hour.
+2. On the App's page, open **Credentials > Key pairs**. Tap **New key**, because GitHub does not let you delete the only one. Then tap **Delete** next to the old one.
+3. Look at the newest commits on `main` in **every** repository on the App's list, and at their branches. **If `phone-agent-gate` has a commit you do not know, the gate itself may have been changed, and could have read all its secrets.** Then [stop the gate](#stopping-the-gate-at-once), ask Claude to undo the commit, and replace every secret, as in [If OWNER_CREDENTIAL leaks](#if-owner_credential-leaks).
+4. Replace `GITHUB_APP_PRIVATE_KEY` in Cloudflare with the new key, as in [Add the key](#add-the-key), from step 2 on. Then choose **Unsuspend** on the page from step 1.
 
 ## If the health check fails
 
@@ -328,7 +439,7 @@ If a button on your phone fails or Claude cannot connect, but `/health` says `ok
 
 Your requests and audit log stay as they are. The Health workflow fails until `main` is deployed again, because it expects the newest version.
 
-Do not go back to a version from before you replaced a leaked secret, because the old secret comes back with it. The other settings of that time come back too. So a version from before you chose Chrome uses ntfy again, and refuses everything if it finds no `NTFY_TOPIC`. A version from before Part 4 has no secrets, so it refuses everything.
+Do not go back to a version from before you replaced a leaked secret, because the old secret comes back with it. The other settings of that time come back too. So a version from before you chose Chrome uses ntfy again, and refuses everything if it finds no `NTFY_TOPIC`. A version from before Part 4 has no secrets, so it refuses everything. One from before Part 9 does not merge: Approve is then only recorded.
 
 ## Stopping the gate at once
 
@@ -355,3 +466,7 @@ This deletes no data. Before you start it again after a leak, make new secrets. 
 - The names in Chrome's menu for installing the page ([Chrome's developer blog](https://developer.chrome.com/blog/how_chrome_helps_users_install_the_apps_they_value) says **More > Add to Home screen > Install app**, checked 2026-12-26 through a search summary only), and for allowing a page's notifications again. Also, whether the installed page has that menu. We found no official page that says so, or that names the way through the icon (searched 2026-12-26).
 - The names of Android's notification settings. They differ between phones.
 - Which connector form Claude shows you.
+- Everything in Part 9 with the real GitHub. The merge was tried only against a stand-in for GitHub, with a real git repository behind it. In particular: that GitHub marks the pull request as merged by itself, that it refuses changes to workflows, and that your email privacy settings on GitHub do not get in the way.
+- How a phone opens, copies, and deletes a `.pem` file. We found no official page for it (searched 2026-12-27).
+- How a phone shows GitHub's pages. GitHub's documentation describes a computer.
+- Whether deleting a key also ends the access tokens made with it. The steps after a leak assume that it does not.
