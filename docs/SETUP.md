@@ -251,6 +251,7 @@ If all three went right, task 2.6 is done. You can then delete `NTFY_TOPIC` in C
 | `Several requests are waiting` | Choose one, or tap its alert. The page shows one at a time |
 | `The gate did not answer` | Check the connection, then press again. Only one answer can count, so pressing twice does no harm |
 | `NOT RECORDED`, with a reason | Your answer did not count. Press again. If it repeats, tell Claude the reason. Without an answer, nothing runs |
+| `The gate had a problem` | It may or may not have your answer. Press again. For a merge, look at the pull request. |
 | `This press changed nothing: already approved` or `already denied` | An earlier press did count. The page shows which one. **If you never pressed that, someone else did:** go to [If OWNER_CREDENTIAL leaks](#if-owner_credential-leaks) |
 | `this phone setup is not active` | The phone was set up again, or a secret changed, after this alert was sent. Ask for a new request. If you did not do that, look at the list of setups |
 
