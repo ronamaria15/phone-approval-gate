@@ -1,5 +1,5 @@
-// The store talks to this, not to one kind of database, so the same rules run
-// on a SQLite file and inside a Cloudflare Durable Object (ADR 0005).
+// The store talks to this small interface, not to Cloudflare directly, so the
+// rules could move to another host. durable-db.ts has the only adapter (ADR 0018).
 export interface GateDatabase {
   // Runs one statement and returns its rows.
   all<Row>(sql: string, ...params: (string | number | null)[]): Row[];

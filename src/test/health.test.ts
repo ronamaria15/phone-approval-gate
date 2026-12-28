@@ -5,8 +5,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { ATTACKS, runAttacks } from "../attack-check.js";
-import { openDatabase, sqliteFile } from "../db.js";
+import { ATTACKS } from "../attack-check.js";
 import { checkHealth } from "../health-check.js";
 import { COMMIT, CONFIG, simulate, type Options } from "./simulator.js";
 
@@ -146,9 +145,17 @@ test("the attack check does not run for a version without a name", async (t) => 
   assert.equal((await get("/health")).json().commit, "unknown");
 });
 
-test("the attack check reports each protection that is missing", () => {
-  const fresh = () => sqliteFile(openDatabase(":memory:", "attack-check", "Attack check"));
-  assert.ok(runAttacks(fresh()).every((r) => r.refused));
+test("the attack check reports each protection that is missing", async (t) => {
+  const { mf, callObject } = simulate("test");
+  t.after(() => mf.dispose());
+  // Weakens a new object, and returns the attacks that got through.
+  const open = async (name: string, weaken = "", mode = "") => {
+    if (weaken) assert.equal((await callObject("/test/sql", weaken, name)).status, 200, name);
+    const results = await (await callObject("/test/attacks", mode, name)).json() as { name: string; refused: boolean }[];
+    assert.deepEqual(results.map((r) => r.name), names);
+    return results.filter((r) => !r.refused).map((r) => r.name);
+  };
+  assert.deepEqual(await open("complete"), []);
   const missing: [string, string[]][] = [
     ["events_no_update", ["change an audit event"]],
     ["events_no_delete", ["delete an audit event"]],
@@ -165,18 +172,16 @@ test("the attack check reports each protection that is missing", () => {
     ["push_key_made_once", ["replace the push key"]],
   ];
   for (const [trigger, expected] of missing) {
-    const db = fresh();
-    db.all(`DROP TRIGGER ${trigger}`);
-    const open = runAttacks(db).filter((r) => !r.refused).map((r) => r.name);
-    for (const name of expected) assert.ok(open.includes(name), `${trigger}: ${name} in ${open}`);
+    const through = await open(trigger, `DROP TRIGGER ${trigger}`);
+    for (const name of expected) assert.ok(through.includes(name), `${trigger}: ${name} in ${through}`);
   }
-  // Foreign keys and transactions that do not work are noticed too.
-  const db = fresh();
-  db.all("PRAGMA foreign_keys = OFF");
-  assert.deepEqual(runAttacks(db).filter((r) => !r.refused).map((r) => r.name), ["log an event for a request that does not exist"]);
-  const loose = fresh();
-  const noUndo = { all: loose.all.bind(loose), transaction: <T>(work: () => T) => work() };
-  assert.deepEqual(runAttacks(noUndo).filter((r) => !r.refused).map((r) => r.name), ["save a decision without its log entry"]);
+  // A missing foreign key and changes that are not undone are noticed too. In a
+  // Durable Object, foreign keys cannot be switched off, so the table is made
+  // again without them.
+  const parts = await (await callObject("/test/sql", "SELECT sql FROM sqlite_master WHERE tbl_name = 'events' AND sql IS NOT NULL ORDER BY type = 'table' DESC", "no foreign keys")).json() as { sql: string }[];
+  const loose = parts.map((part) => part.sql.replace(/ REFERENCES \w+\(id\)/g, "")).join(";\n");
+  assert.deepEqual(await open("no foreign keys", `DROP TABLE events;\n${loose}`), ["log an event for a request that does not exist"]);
+  assert.deepEqual(await open("no undo", "", "no undo"), ["save a decision without its log entry"]);
 });
 
 // The program that asks after each merge.

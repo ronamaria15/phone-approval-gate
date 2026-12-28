@@ -12,9 +12,8 @@ const DEFAULT_TTL_MINUTES = 30;
 const ASK_TO_MERGE = ` To merge a pull request, use the type ${MERGE_TYPE}, a target like owner/repo#14, and the params {"commit": "<the full id of its newest commit>"}. The gate merges it by itself as soon as the owner approves. Never merge it yourself.`;
 const CHECK_A_MERGE = " For a merge that the gate does by itself, approved comes with merge: merged, running (check again), not_merged and why, or unknown. Do not merge it yourself, whatever it says.";
 
-// What an agent can do: ask, and check. The local server offers this over
-// stdio and the Worker over HTTPS, so both follow the same rules.
-export function createMcpServer(store: ApprovalStore, notifier: Notifier | null, log: (msg: string) => void, merger: Merger | null = null): McpServer {
+// What an agent can do: ask, and check.
+export function createMcpServer(store: ApprovalStore, notifier: Notifier, log: (msg: string) => void, merger: Merger | null = null): McpServer {
   const server = new McpServer({ name: "phone-agent-gate", version: "0.2.0" });
 
   server.registerTool(
@@ -70,7 +69,7 @@ export function createMcpServer(store: ApprovalStore, notifier: Notifier | null,
       let notificationSent = false;
       let notificationError: string | undefined;
       let setup: string | undefined;
-      if (!reused && notifier) {
+      if (!reused) {
         try {
           ({ setup, error: notificationError } = await notifier.notify(request));
         } catch (err) {

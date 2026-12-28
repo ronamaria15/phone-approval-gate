@@ -106,15 +106,15 @@ Ordered from what we'll build first to what we're aiming for.
 
 - **Phase 1, step 1 (done):** the core rules, the MCP tools, and tests.
 - **Phase 1, step 2 (done):** a signed webhook that records the decision, and idempotency keys for retries (ADR 0002). Its alerts went through ntfy, which is gone (ADR 0017).
-- **Phase 1, step 3 (done):** SQLite persistence, an append-only audit log, and a `users` table so every decision names its approver (ADR 0003).
+- **Phase 1, step 3 (done):** requests and decisions are saved, with an append-only audit log, and a `users` table so every decision names its approver (ADR 0003). They were in a SQLite file on one computer, which is gone (ADR 0018).
 - **Phase 1, step 4 (done in code, the executor is not in daily use):** single-use approvals and an executor that runs an action only with a valid, unused approval (ADR 0004).
-- **Phase 2, hosting (done):** the same rules also run on a Cloudflare Worker that stores requests and decisions in a Durable Object (ADR 0005). Remote agents can ask and check over HTTPS, and a remote executor can spend an approval (ADR 0006). Floods and oversized requests are limited (ADR 0007). Each merge deploys it once the tests pass, and a health check reports a bad deploy (ADR 0008). It is live, set up by the owner by following [docs/SETUP.md](docs/SETUP.md). The Worker, and the package in `package.json`, keep the project's first name, `phone-agent-gate`: another Worker name would start with an empty database.
+- **Phase 2, hosting (done):** the gate is a Cloudflare Worker that stores requests and decisions in a Durable Object (ADR 0005). It is the only gate: the local server is gone (ADR 0018). Remote agents can ask and check over HTTPS, and a remote executor can spend an approval (ADR 0006). Floods and oversized requests are limited (ADR 0007). Each merge deploys it once the tests pass, and a health check reports a bad deploy (ADR 0008). It is live, set up by the owner by following [docs/SETUP.md](docs/SETUP.md). The Worker, and the package in `package.json`, keep the project's first name, `phone-agent-gate`: another Worker name would start with an empty database.
 - **Phase 2, alerts through Chrome (done, and tried by the owner on a real phone):** the gate alerts one phone, through Chrome, and in no other way (ADR 0009 and ADR 0017). The owner sets it up at `/setup` (ADR 0011). Tapping the alert opens a page of the gate that shows the whole request, with Approve and Deny (ADR 0012). After a clear result it closes itself in 10 seconds (ADR 0016).
 - **First real gated action (tried with the real GitHub on 2026-12-27):** the gate merges a pull request right after the owner approves it (ADR 0013, ADR 0014, and ADR 0015). It stays off until the owner adds the settings, following Part 9 of [docs/SETUP.md](docs/SETUP.md).
 
 ## Running a gated action
 
-Only the hosted gate can get an answer from a phone, so set `GATE_URL`, as [below](#when-the-gate-is-on-another-machine). The local server still takes requests, but it sends no alerts and refuses every decision (ADR 0017). It will be removed.
+Set `GATE_URL` to the gate's address and `SPEND_CREDENTIAL` to its spend credential, then run:
 
 ```bash
 node dist/execute.js --request <request_id> --hash <hash>
@@ -124,15 +124,13 @@ The command is part of the approval, as `params: {"command": "npm", "args": ["pu
 
 It runs only if the approval is approved, unexpired, unused, and matches the hash. Otherwise it's refused with exit code 2, and nothing runs.
 
-### When the gate is on another machine
-
-Set `GATE_URL` to the hosted gate's address and `SPEND_CREDENTIAL` to its spend credential, then run the same command. The executor spends the approval over HTTPS and runs the action that comes back in the same answer, after checking it against the hash.
+The executor spends the approval over HTTPS and runs the action that comes back in the same answer, after checking it against the hash.
 
 If the gate cannot be reached, takes longer than 15 seconds, redirects, or answers in any unexpected way, nothing runs. It does not try again. If the answer to a successful spend was lost, that approval is used up, so ask for a new one. An action with no command is refused and not used up, because this executor only runs commands. The approved command never sees `SPEND_CREDENTIAL` in its environment.
 
 ## Merging a pull request
 
-The hosted gate can merge by itself, with its own GitHub App. The agent asks with the type `merge_pr`, a target such as `owner/repo#14`, and the params `{"commit": "<the full id of the newest commit>"}`.
+The gate can merge by itself, with its own GitHub App. The agent asks with the type `merge_pr`, a target such as `owner/repo#14`, and the params `{"commit": "<the full id of the newest commit>"}`.
 
 1. The gate asks GitHub whether that pull request is ready: open, not a draft, not from a fork, into `main`, no conflict, this commit as its newest, and the checks that the settings name passed. If not, the owner is not asked.
 2. The page on the phone shows which pull request it is and what GitHub says about it, then the exact details. **Ask Claude about this** opens your own Claude with a question about the pull request filled in. Its answer can be wrong, and it approves nothing (ADR 0016).
@@ -140,21 +138,9 @@ The hosted gate can merge by itself, with its own GitHub App. The agent asks wit
 
 The merge commit has the owner's name and email. `/spend` refuses such an approval, with the reason `wrong_executor`. On a private repository on GitHub's free plan, nothing stops someone with write access from merging around the gate (ADR 0013). This repository is public, and a rule lets only the gate change `main` (Part 10 of [docs/SETUP.md](docs/SETUP.md)).
 
-## Configuration
-
-The local server reads configuration from environment variables. Nothing secret is stored in code.
-
-| Variable | Required | Purpose |
-|---|---|---|
-| `WEBHOOK_SECRET` | yes, 32+ chars | Checks the signature of each decision |
-| `WEBHOOK_PORT` | no | Defaults to `8787`, bound to 127.0.0.1 |
-| `DB_PATH` | no | SQLite file for requests and the audit log. Defaults to `./approvals.db` |
-| `OWNER_ID` | no | Id of the approver, recorded on every decision. Defaults to `owner` |
-| `OWNER_NAME` | no | Display name for the approver. Defaults to `Owner` |
-
 ## The Cloudflare Worker
 
-`src/worker.ts` is the hosted version of the gate. It answers these addresses and nothing else:
+`src/worker.ts` is the gate. It answers these addresses and nothing else:
 
 | Address | Who calls it | What it needs |
 |---|---|---|
@@ -179,9 +165,9 @@ A successful spend answers 200 with `{"result": "consumed", "action": {...}}`. A
 | 32 KB for each request body | 413 |
 | 100 refused callers a day at each address | Callers without a valid credential or signature get 429 |
 
-A valid credential or signature always gets through a stranger's flood, until Cloudflare's own daily limit is reached. The gate then stops, and nothing runs. The first two limits also apply to the local server. ADR 0007 explains the sizes.
+A valid credential or signature always gets through a stranger's flood, until Cloudflare's own daily limit is reached. The gate then stops, and nothing runs. ADR 0007 explains the sizes.
 
-The rules are not written twice. `ApprovalStore` talks to a small interface in `src/database.ts`, and each kind of storage has an adapter: `src/db.ts` for a SQLite file and `src/durable-db.ts` for the Durable Object. The same test cases, attacks included, run on both.
+The rules are in `ApprovalStore`, which talks to a small interface in `src/database.ts`. `src/durable-db.ts` connects it to the Durable Object. ADR 0018 says what someone would have to write to run the gate on another host.
 
 ### Worker settings
 
@@ -192,7 +178,7 @@ The rules are not written twice. `ApprovalStore` talks to a small interface in `
 | `SPEND_CREDENTIAL` | yes | Lets an executor spend an approval |
 | `OWNER_CREDENTIAL` | yes | Lets the owner set up a phone. Never give it to Claude |
 | `PUBLIC_BASE_URL` | yes | The Worker's own `https://` address, with nothing after the host |
-| `OWNER_ID`, `OWNER_NAME` | no | As in the table above |
+| `OWNER_ID`, `OWNER_NAME` | no | The id of the approver, recorded on every decision, and a name for it. They default to `owner` and `Owner` |
 
 These five are for merging. Without any of them, merging is off. If one is missing or wrong, only merging stops, and `/health` says so.
 
@@ -254,7 +240,7 @@ The tests need Node 22.19 or later, because the Cloudflare simulator (`miniflare
 Agent (Claude Code / GitHub Action)
    |  MCP tools: request_approval, check_approval
    v
-Approval server  ----push---->  Chrome  ----->  Phone (Approve / Deny)
+The gate (Worker) ---push---->  Chrome  ----->  Phone (Approve / Deny)
    ^                                              |
    |_____________ signed answer <_________________|
    |

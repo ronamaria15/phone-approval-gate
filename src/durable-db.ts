@@ -8,9 +8,8 @@ export interface DurableStorage {
 }
 
 // A Durable Object always starts empty, so its first migration creates the
-// version 2 schema in one step. Cloudflare refuses BEGIN and PRAGMA
-// user_version, so the migrations in db.ts cannot run here (ADR 0005). A test
-// compares the two schemas, so they cannot drift apart.
+// version 2 schema in one step (ADR 0005). It has shipped, so never edit it.
+// Later versions are in migrations.ts.
 const FIRST_MIGRATION = `
   CREATE TABLE users (
     id           TEXT PRIMARY KEY,

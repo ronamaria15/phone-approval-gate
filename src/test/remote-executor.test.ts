@@ -10,9 +10,53 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { hashAction, type Action } from "../approvals.js";
 import { runRemotely } from "../remote-exec.js";
 import { collectGarbage } from "./helpers.js";
+import { start as startGate } from "./phone.js";
+import { SPEND_CREDENTIAL } from "./simulator.js";
 
 const GATE = "https://gate.example";
 const credential = "p".repeat(32);
+
+// The executor and the real gate together. The stand-in below answers what the
+// real one never would.
+test("a command runs only on a valid, unused approval from the real gate, and once", async (t) => {
+  const { mf, setUp, create, press, sql } = startGate(t);
+  await setUp();
+  const dir = mkdtempSync(join(tmpdir(), "executor-test-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "ran.txt");
+  const writes = { type: "run_command", params: { command: process.execPath, args: ["-e", `require("fs").appendFileSync(${JSON.stringify(file)}, "x"); process.exit(3)`] } };
+  const runs = () => existsSync(file) ? readFileSync(file, "utf8").length : 0;
+  const run = ({ id, hash }: { id: string; hash: string }) =>
+    runRemotely({ gateUrl: GATE, credential: SPEND_CREDENTIAL, requestId: id, hash, fetchImpl: mf.dispatchFetch as never });
+
+  // The command's own exit code comes back. It failed, and the approval is
+  // still spent: it may have partly happened (ADR 0004).
+  const good = await create(writes);
+  assert.deepEqual(await run(good), refused("not_approved")); // still waiting
+  assert.equal(await press(good), 200);
+  assert.deepEqual(await run({ ...good, hash: "f".repeat(64) }), refused("hash_mismatch"));
+  assert.equal(runs(), 0);
+  assert.deepEqual(await run(good), { ran: true, exitCode: 3 });
+  assert.deepEqual(await run(good), refused("already_consumed"));
+  assert.equal(runs(), 1);
+
+  const denied = await create(writes);
+  await press(denied, "denied");
+  assert.deepEqual(await run(denied), refused("not_approved"));
+  const late = await create(writes);
+  await press(late);
+  await sql(`UPDATE requests SET expires_at = 1 WHERE id = '${late.id}'`);
+  assert.deepEqual(await run(late), refused("expired"));
+  assert.deepEqual(await run({ id: "nope", hash: "x" }), refused("not_found"));
+
+  // An approval with no command is refused, logged, and not used up.
+  const merge = await create({ type: "merge_pr", params: {} });
+  await press(merge);
+  assert.deepEqual(await run(merge), refused("no_command"));
+  assert.deepEqual(await sql(`SELECT consumed_at FROM requests WHERE id = '${merge.id}'`), [{ consumed_at: null }]);
+  assert.deepEqual(await sql(`SELECT detail_json FROM events WHERE event = 'refused' AND request_id = '${merge.id}'`), [{ detail_json: '{"reason":"no_command"}' }]);
+  assert.equal(runs(), 1);
+});
 
 // A stand-in gate that answers however a test says. The executor insists on
 // HTTPS, so its real fetch is pointed at this local server instead.
@@ -154,15 +198,15 @@ test("a bad address or credential is refused before anything is sent", async (t)
   assert.deepEqual(gate.seen, []);
 });
 
-test("the CLI spends remotely when GATE_URL is set, and keeps its credential from the command", async (t) => {
+test("the CLI asks the gate at GATE_URL, runs only what it returns, and keeps its credential from the command", async (t) => {
   let send = (_res: ServerResponse) => {};
   const gate = await start(t, (res) => send(res));
   // Points the CLI's HTTPS calls at the stand-in, as viaLocal does above.
   const preload = join(gate.dir, "preload.mjs");
   writeFileSync(preload, `const real = fetch; globalThis.fetch = (url, init) => real(String(url).replace("${GATE}", "${gate.local}"), init);`);
-  const cli = (env: Record<string, string>) => new Promise<{ code: number | null; output: string }>((resolve) => {
+  const cli = (env: Record<string, string>, extra: string[] = []) => new Promise<{ code: number | null; output: string }>((resolve) => {
     const child = spawn(process.execPath, ["--import", pathToFileURL(preload).href, fileURLToPath(new URL("../execute.js", import.meta.url)),
-      "--request", "r1", "--hash", hashAction(gate.action)], { cwd: gate.dir, env });
+      "--request", "r1", "--hash", hashAction(gate.action), ...extra], { cwd: gate.dir, env });
     let output = "";
     child.stdout.on("data", (d) => { output += d; });
     child.stderr.on("data", (d) => { output += d; });
@@ -175,15 +219,25 @@ test("the CLI spends remotely when GATE_URL is set, and keeps its credential fro
   assert.match(no.output, /refused: not_approved/);
   assert.equal(gate.ran(), false);
 
-  // An empty address must not fall back to a local file.
+  // Without an address there is no gate to ask, so nothing runs.
   const empty = await cli({ GATE_URL: "", SPEND_CREDENTIAL: credential });
-  assert.equal(empty.code, 2);
-  assert.match(empty.output, /GATE_URL/);
+  const unset = await cli({ SPEND_CREDENTIAL: credential });
+  for (const { code, output } of [empty, unset]) {
+    assert.equal(code, 2);
+    assert.match(output, /GATE_URL must be an address/);
+  }
 
   send = reply(200, { result: "consumed", action: gate.action });
+  // The attack: swap in another command after the approval. It is not even spent.
+  const asked = gate.seen.length;
+  const swapped = await cli({ GATE_URL: GATE, SPEND_CREDENTIAL: credential }, ["--", process.execPath, "-e", `require("fs").writeFileSync("swapped.txt", "x")`]);
+  assert.equal(swapped.code, 2);
+  assert.equal(gate.seen.length, asked);
+  assert.deepEqual([gate.ran(), existsSync(join(gate.dir, "swapped.txt"))], [false, false]);
+
   const yes = await cli({ GATE_URL: GATE, SPEND_CREDENTIAL: credential });
   assert.equal(yes.code, 0, yes.output);
-  assert.ok(!(no.output + empty.output + yes.output).includes(credential));
+  assert.ok(!(no.output + empty.output + unset.output + swapped.output + yes.output).includes(credential));
   assert.equal(readFileSync(gate.file, "utf8"), "undefined");
   assert.equal(existsSync(join(gate.dir, "approvals.db")), false);
 });

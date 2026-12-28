@@ -7,7 +7,7 @@ An approval gate: an agent asks, the owner answers on their phone, and the actio
 - Install: `npm ci`
 - Build and run all tests: `npm test`
 
-Needs Node 22.13 or later, for the built-in `node:sqlite`.
+Needs Node 22.19 or later, for the Cloudflare simulator that the tests use.
 
 ## Rules that must not be weakened
 
@@ -25,8 +25,7 @@ If a task seems to need one of these relaxed, stop and ask the owner.
 - Write the test first and see it fail for the expected reason.
 - For a security rule, test the attack (a swapped command, a forged link), not only the normal path.
 - Record a design decision as the next numbered file in `docs/decisions/`, including the alternatives rejected.
-- A database change is a new numbered migration in `src/db.ts`. Never edit a migration that has shipped. Test the upgrade from the previous version.
-- In the server, write logs to stderr only. Stdout is the MCP channel.
+- A database change is a new numbered migration in `src/migrations.ts`. Never edit a migration that has shipped. Test the upgrade from the previous version.
 - Never commit secrets or `.db` files.
 - Every commit must use the owner's email. Before the first commit in a session, run `git config user.name "Rona Maria Rodrigues"` and `git config user.email ronamaria15@gmail.com`. The `commit-email` check enforces this.
 

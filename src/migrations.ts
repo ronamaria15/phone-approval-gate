@@ -1,6 +1,6 @@
-// Schema changes from version 3 on. Each is written once, without BEGIN or a
-// version number, because each database adds those in its own way (ADR 0005).
-// Never edit one that has shipped.
+// Schema changes from version 3 on. durable-db.ts runs each one that is missing,
+// in a transaction, and saves the new version number. Never edit one that has
+// shipped, not even a comment in it: upgrade.test.ts compares every letter.
 
 // ADR 0006: refusals that belong to no request. One row per day, place, and
 // reason, so a stranger can raise a number but cannot fill the database.

@@ -6,8 +6,8 @@ import { signDecision } from "../sign.js";
 import { handleDecision } from "../webhook.js";
 
 // The rules of the store, including the attacks. store.test.ts runs every case
-// here on both databases. For the Durable Object they run inside Cloudflare's
-// runtime, so this file must not use Node's test runner or node:sqlite.
+// here in a Durable Object, inside Cloudflare's runtime, so this file must not
+// use Node's test runner.
 export const OWNER = "owner";
 
 export interface TestStore {

@@ -1,6 +1,6 @@
 # 0005: Host the gate on Cloudflare Workers with a SQLite Durable Object
 
-- **Status:** Accepted
+- **Status:** Accepted. ADR 0018 removes the SQLite file adapter, and says what another host would need.
 - **Date:** 2026-12-25
 
 ## Context
