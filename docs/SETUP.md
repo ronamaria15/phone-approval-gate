@@ -278,7 +278,7 @@ Claude sessions can now ask for approval through this connector. An approval doe
 
 After this, one tap on **Approve** merges a pull request. The gate does it with its own GitHub App, which you create here. An App is an account for a program, with only the rights you give it.
 
-**On a private repository with GitHub's free plan, this does not stop a merge that goes around the gate.** GitHub enforces rules on `main` only for public repositories and paid plans ([GitHub's documentation](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/creating-rulesets-for-a-repository), checked 2026-12-27 in [its source](https://github.com/github/docs)). Anyone with write access, Claude included, can still merge directly. Only Claude's instructions tell it not to. Task 3.3 changes that.
+**On a private repository with GitHub's free plan, this does not stop a merge that goes around the gate.** GitHub enforces rules on `main` only for public repositories and paid plans ([GitHub's documentation](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/creating-rulesets-for-a-repository), checked 2026-12-27 in [its source](https://github.com/github/docs)). Anyone with write access, Claude included, can still merge directly. Only Claude's instructions tell it not to. Part 10 changes that.
 
 You need Chrome chosen (Part 7). GitHub's steps below come from the source of its documentation, read on 2026-12-27. Use Chrome, not the GitHub app. If a page is hard to use, turn on **Desktop site** in Chrome's menu.
 
@@ -374,6 +374,29 @@ Claude hears the same reasons, some before you are even asked. After any of thes
 | **The merge is still running** | Tap **Try again** |
 
 To turn merging off, delete `GITHUB_APP_PRIVATE_KEY` in Cloudflare and select **Deploy**.
+
+## Part 10: Let only the gate change `main` (task 3.3)
+
+Do this after a merge through the gate has worked. The repository must be public, or on GitHub Pro.
+
+**Before you make a repository public,** know that anyone can then see its whole history. GitHub also makes a trial merge for each pull request, with the default email of your account, even if your own commits use another (measured 2026-12-28). Making the repository private again does not take back copies.
+
+1. In the repository, open **Settings > Rules > Rulesets > New ruleset > New branch ruleset**.
+2. Fill in:
+
+   | Field | Value |
+   |---|---|
+   | Name | `Only the gate` |
+   | Enforcement status | **Active** |
+   | Bypass list | **only** your App, with **Always allow**. Not yourself, and no role |
+   | Target branches | **Include default branch** |
+   | Restrict updates, Restrict deletions, Block force pushes | on |
+   | Restrict creations | on or off, it makes no difference here |
+   | Everything else | off |
+
+3. Select **Create**.
+
+From then on, GitHub's own **Merge** button does not work for `main`, for you either. **In an emergency,** for example when the gate is down, set the rule to **Disabled**, merge, and set it to **Active** again.
 
 ## If OWNER_CREDENTIAL leaks
 
