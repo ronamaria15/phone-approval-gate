@@ -1,6 +1,6 @@
 # 0006: Remote access with two credentials, and a count of refused callers
 
-- **Status:** Accepted. ADR 0007 changes how a flood is logged (points 10 and 12).
+- **Status:** Accepted. ADR 0007 changes how a flood is logged (points 10 and 12). ADR 0018 removes the local server (point 13).
 - **Date:** 2026-12-25
 
 ## Context
