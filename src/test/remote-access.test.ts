@@ -1,11 +1,9 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { createMcpServer } from "../mcp.js";
 import { CONFIG, OWNER_CREDENTIAL, REQUEST_CREDENTIAL, SPEND_CREDENTIAL } from "./simulator.js";
-import { fresh, unfinishedBody } from "./helpers.js";
+import { unfinishedBody } from "./helpers.js";
 import { GATE, oldLink, pressHeader, start as startGate } from "./phone.js";
 
 // The gate as a remote agent and a remote executor see it: only its public
@@ -332,16 +330,16 @@ test("a failed notification leaves the request waiting and leaks nothing", async
 });
 
 test("an error that quotes a secret is not repeated in the log or the reply", async (t) => {
-  const seen: string[] = [];
-  const notify = async () => { throw new TypeError(`"Bearer ${OWNER_CREDENTIAL}" is an invalid header value`); };
-  const [ours, theirs] = InMemoryTransport.createLinkedPair();
-  await createMcpServer(fresh().store, { notify }, (msg) => seen.push(msg)).connect(theirs);
-  const client = new Client({ name: "test-agent", version: "0.0.0" });
-  t.after(() => client.close());
-  await client.connect(ours);
-  seen.push(JSON.stringify(await client.callTool({ name: "request_approval", arguments: action })));
-  assert.match(seen[0], /notification failed .*TypeError/);
-  leaksNothing(seen);
+  const { agent, sql, replies, logs } = start(t);
+  // Makes the database fail while the alert is being made, with a secret in its message.
+  await sql(`CREATE TRIGGER quotes BEFORE INSERT ON push_key BEGIN SELECT RAISE(ABORT, '"Bearer ${OWNER_CREDENTIAL}" is an invalid header value'); END`);
+  const { call } = await agent();
+  const asked = await call("request_approval", action);
+  assert.deepEqual([asked.status, asked.notification_sent, asked.notification_error], ["pending", false, "Error"]);
+  assert.match(logs.join("\n"), /notification failed .*: Error/);
+  const events = await sql("SELECT detail_json FROM events WHERE event = 'notified'");
+  assert.deepEqual(events, [{ detail_json: '{"ok":false,"reason":"Error"}' }]);
+  leaksNothing([...replies, ...logs]);
 });
 
 // Limits (ADR 0007).

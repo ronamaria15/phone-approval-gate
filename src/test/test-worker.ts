@@ -1,4 +1,5 @@
 import { ApprovalStore } from "../approvals.js";
+import { runAttacks } from "../attack-check.js";
 import { openDurableDatabase, type DurableStorage } from "../durable-db.js";
 import { Gate as DeployedGate, type Env } from "../worker.js";
 import { OWNER, storeCases, testClock } from "./store-cases.js";
@@ -47,6 +48,11 @@ export class Gate extends DeployedGate {
       return Response.json(new ApprovalStore(db).create(await request.json() as never, 60 * 60_000));
     }
     if (pathname === "/test/sql") return Response.json(db.all(await request.text()));
+    // The attacks of the attack check, on this object as a test has weakened it.
+    if (pathname === "/test/attacks") {
+      const target = openDurableDatabase(this.testState.storage, "attack-check", "Attack check");
+      return Response.json(runAttacks(await request.text() === "no undo" ? { ...target, transaction: (work) => work() } : target));
+    }
     if (pathname === "/test/kept") return Response.json(this.kept);
     if (pathname === "/test/case") {
       const name = await request.text();
