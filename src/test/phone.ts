@@ -2,14 +2,17 @@ import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { createDecipheriv, createECDH, createHmac, hkdfSync, randomBytes } from "node:crypto";
 import { runInNewContext } from "node:vm";
-import type { Action, ApprovalRequest } from "../approvals.js";
+import { hashAction, type Action, type ApprovalRequest } from "../approvals.js";
 import type { AlertData } from "../chrome-notify.js";
-import { signDecision } from "../sign.js";
+import { signDecision, signView } from "../sign.js";
+import { HEAD, MERGE, readyGitHub } from "./fake-github.js";
 import { CONFIG, OWNER_CREDENTIAL, REQUEST_CREDENTIAL, SECRET, simulate } from "./simulator.js";
 
 // The gate, and a stand-in for the owner's phone.
 export const GATE = "https://gate.example";
-export const action: Action = { type: "run_command", target: "server", params: { command: "rm", args: ["-rf", "my files"] }, summary: "Just listing" };
+export const action: Action = { type: "merge_pr", target: "Owner-1/My.repo#1", params: { commit: HEAD }, summary: "Please merge" };
+// What the gate answers to Approve, if the merge works.
+export const MERGED = "recorded: approved\nMERGED into main.";
 
 type Asked = Pick<ApprovalRequest, "id" | "expiresAt">;
 type Decision = "approved" | "denied";
@@ -46,7 +49,7 @@ function decrypt(body: Buffer, privateKey: Buffer, auth: Buffer): string {
 }
 
 // The gate in the simulator, and the ways to it.
-export function start(t: TestContext, { bindings = CONFIG, answer = async () => new Response(null, { status: 201 }), github, dataDir }:
+export function start(t: TestContext, { bindings = { ...CONFIG, ...MERGE }, answer = async () => new Response(null, { status: 201 }), github = readyGitHub, dataDir }:
   { bindings?: Record<string, string>; answer?: () => Promise<Response>; github?: (request: Request) => Promise<Response>; dataDir?: string } = {}) {
   const pushes: Push[] = [];
   const keys = createECDH("prime256v1");
@@ -56,7 +59,7 @@ export function start(t: TestContext, { bindings = CONFIG, answer = async () => 
     bindings,
     dataDir,
     outbound: async (request) => {
-      if (github && request.url.startsWith("https://api.github.com/")) return github(request as unknown as Request);
+      if (request.url.startsWith("https://api.github.com/")) return github(request as unknown as Request);
       const { url, headers } = request as unknown as { url: string; headers: Headers };
       pushes.push({ url, headers: Object.fromEntries(headers), body: Buffer.from(await (request as unknown as Request).arrayBuffer()) });
       return answer();
@@ -74,6 +77,21 @@ export function start(t: TestContext, { bindings = CONFIG, answer = async () => 
     pushes, logs, send, signed, mf, callObject,
     // A request that no alert was sent for, and a press for it on the active phone.
     create: async (what: Partial<Action> = {}) => (await callObject("/test/create", JSON.stringify({ ...action, ...what }))).json() as Promise<ApprovalRequest>,
+    // A request that an older version left, and that the gate cannot carry out.
+    old: async (what: Action, id = "old", status = "pending"): Promise<ApprovalRequest> => {
+      const text = (value: string) => `'${value.replaceAll("'", "''")}'`;
+      const [hash, expiresAt] = [hashAction(what), Date.now() + 60 * 60_000];
+      for (const query of [
+        `INSERT INTO requests VALUES (${[id, what.type, what.target, JSON.stringify(what.params), what.summary, hash, `key-of-${id}`, status].map(text)}, 1, ${expiresAt}, ${status === "pending" ? "NULL, NULL, NULL" : "2, 'phone', 'owner'"}, NULL)`,
+        `INSERT INTO events (request_id, event, at) VALUES (${text(id)}, 'requested', 1)`,
+      ]) assert.equal((await callObject("/test/sql", query)).status, 200);
+      return { id, action: what, hash, status: status as ApprovalRequest["status"], createdAt: 1, expiresAt };
+    },
+    // The alert for a request, as the phone that is active now has it.
+    alertFor: ({ id, expiresAt }: Asked): AlertData => ({
+      request: id, expires: expiresAt, setup: active, view: signView(SECRET, id, expiresAt, active),
+      approved: signDecision(SECRET, id, "approved", expiresAt, active), denied: signDecision(SECRET, id, "denied", expiresAt, active),
+    }),
     press: async (request: Asked, decision: Decision = "approved", key = SECRET) => {
       assert.ok(active, "no phone is set up");
       return (await send("/decide", pressHeader(request, active, decision, key))).status;

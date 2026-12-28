@@ -9,7 +9,7 @@ import type { ApprovalRequest } from "../approvals.js";
 import { signDecision } from "../sign.js";
 import { unfinishedBody } from "./helpers.js";
 import { oldSignature } from "./phone.js";
-import { CONFIG, OWNER_CREDENTIAL, REQUEST_CREDENTIAL, SPEND_CREDENTIAL, simulate } from "./simulator.js";
+import { CONFIG, OWNER_CREDENTIAL, REQUEST_CREDENTIAL, simulate } from "./simulator.js";
 
 // Setting up the owner's one phone (ADR 0009 and ADR 0011).
 const GATE = "https://gate.example";
@@ -127,7 +127,7 @@ test("a wrong secret is refused, logged, and counted, and sets up nothing", asyn
   const { call, pushes, sql } = start(t);
   const attempts: Record<string, string>[] = [
     {}, bearer("x".repeat(32)), bearer(OWNER_CREDENTIAL.slice(1)), bearer(`${OWNER_CREDENTIAL}o`), { Authorization: OWNER_CREDENTIAL },
-    bearer(REQUEST_CREDENTIAL), bearer(SPEND_CREDENTIAL), // Claude's credential and the executor's
+    bearer(REQUEST_CREDENTIAL), // Claude's credential
     bearer(CONFIG.WEBHOOK_SECRET),
   ];
   for (const path of CALLS) {
@@ -141,7 +141,7 @@ test("a wrong secret is refused, logged, and counted, and sets up nothing", asyn
     assert.equal((await call(path, { method: "GET" })).status, 405);
   }
   // The owner's credential opens nothing else.
-  for (const path of ["/mcp", "/spend"]) assert.equal((await call(path, { body: {} })).status, 401);
+  assert.equal((await call("/mcp", { body: {} })).status, 401);
   assert.equal((await call("/decide?request=x&decision=approved&expires=1&sig=00")).status, 403);
 
   assert.equal(pushes.length, 0);
@@ -150,10 +150,9 @@ test("a wrong secret is refused, logged, and counted, and sets up nothing", asyn
     { place: "decide", reason: "invalid_signature", count: 1 },
     { place: "mcp", reason: "other_credential", count: 1 },
     { place: "setup", reason: "missing_credential", count: 6 },
-    { place: "setup", reason: "other_credential", count: 4 },
+    { place: "setup", reason: "other_credential", count: 2 },
     { place: "setup", reason: "wrong_credential", count: 10 },
     { place: "setup", reason: "wrong_method", count: 2 },
-    { place: "spend", reason: "other_credential", count: 1 },
   ]);
 });
 
@@ -176,7 +175,7 @@ test("the credential is refused over plain HTTP, and stands out in the log", asy
   }
   assert.equal((await call("/setup", { origin, method: "GET", headers: {} })).status, 403);
   // At any other address, it is just as exposed.
-  for (const path of ["/mcp", "/spend", "/decide"]) assert.equal((await call(path, { origin })).status, 403);
+  for (const path of ["/mcp", "/decide"]) assert.equal((await call(path, { origin })).status, 403);
   assert.equal(pushes.length, 0);
   assert.deepEqual(await sql("SELECT * FROM phone_setups"), []);
   assert.deepEqual(await sql(REFUSALS), [
@@ -184,7 +183,6 @@ test("the credential is refused over plain HTTP, and stands out in the log", asy
     { place: "mcp", reason: "exposed_credential", count: 1 },
     { place: "setup", reason: "exposed_credential", count: 8 },
     { place: "setup", reason: "not_https", count: 1 },
-    { place: "spend", reason: "exposed_credential", count: 1 },
   ]);
 });
 
@@ -264,7 +262,7 @@ test("a replaced phone is told, and its signatures are refused and logged", asyn
   // Nor can a signature that was made for ntfy pass for a phone's.
   assert.equal(await press(request, now.id, oldSignature(request)), 403);
   assert.equal(await press(request, now.id), 200);
-  assert.deepEqual(await sql("SELECT event, detail_json FROM events WHERE event <> 'requested' ORDER BY seq"), [
+  assert.deepEqual(await sql("SELECT event, detail_json FROM events WHERE event IN ('rejected', 'decided') ORDER BY seq"), [
     { event: "rejected", detail_json: JSON.stringify({ reason: "this phone setup is not active", setup: before.id }) },
     ...Array(3).fill({ event: "rejected", detail_json: '{"reason":"invalid signature"}' }),
     { event: "decided", detail_json: JSON.stringify({ decision: "approved", via: "phone", setup: now.id }) },
@@ -371,11 +369,11 @@ test("the setup stays when the test alert fails, and the answer says so", async 
 test("without OWNER_CREDENTIAL the gate refuses everything", async (t) => {
   const { OWNER_CREDENTIAL: _, ...bindings } = CONFIG;
   const { call, pushes } = start(t, { bindings });
-  for (const path of [...PAGES, ...CALLS, "/approve", "/approve/show", "/decide", "/mcp", "/spend"]) {
+  for (const path of [...PAGES, ...CALLS, "/approve", "/approve/show", "/decide", "/mcp"]) {
     for (const origin of [GATE, "http://gate.example"]) {
       for (const method of ["GET", "POST"]) {
         // Also with no secret at all, which must not count as a match.
-        for (const headers of [{}, bearer(""), bearer("undefined"), bearer(OWNER_CREDENTIAL), bearer(REQUEST_CREDENTIAL), bearer(SPEND_CREDENTIAL)] as Record<string, string>[]) {
+        for (const headers of [{}, bearer(""), bearer("undefined"), bearer(OWNER_CREDENTIAL), bearer(REQUEST_CREDENTIAL)] as Record<string, string>[]) {
           const res = await call(path, { method, headers, origin });
           assert.deepEqual([res.status, res.text], [503, "gate is not configured"], `${method} ${origin}${path}`);
         }

@@ -2,7 +2,7 @@ import { ApprovalStore } from "../approvals.js";
 import { runAttacks } from "../attack-check.js";
 import { openDurableDatabase, type DurableStorage } from "../durable-db.js";
 import { Gate as DeployedGate, type Env } from "../worker.js";
-import { OWNER, storeCases, testClock } from "./store-cases.js";
+import { FACTS, OWNER, storeCases, testClock } from "./store-cases.js";
 
 // Only for tests: never deploy this file. It runs the real Worker unchanged,
 // and gives the Durable Object extra calls that seed and inspect it. The
@@ -45,7 +45,13 @@ export class Gate extends DeployedGate {
     }
     const db = openDurableDatabase(this.testState.storage, OWNER, "Owner");
     if (pathname === "/test/create") {
-      return Response.json(new ApprovalStore(db).create(await request.json() as never, 60 * 60_000));
+      return Response.json(new ApprovalStore(db).create(await request.json() as never, 60 * 60_000, FACTS));
+    }
+    // Spends an approval as the merge does, without a merge.
+    if (pathname === "/test/spend") {
+      const store = new ApprovalStore(db);
+      const { id, hash } = store.get(await request.text())!;
+      return Response.json(store.consume(id, hash));
     }
     if (pathname === "/test/sql") return Response.json(db.all(await request.text()));
     // The attacks of the attack check, on this object as a test has weakened it.

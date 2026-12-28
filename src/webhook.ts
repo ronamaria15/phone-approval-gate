@@ -1,5 +1,5 @@
 import type { ApprovalStore } from "./approvals.js";
-import { describeAction, describeSummary } from "./command.js";
+import { describeAction, describeSummary } from "./describe.js";
 import { describeFacts, describeMerge, describePull } from "./merge.js";
 import { sameHex, signView, verifyDecision } from "./sign.js";
 
@@ -30,6 +30,9 @@ const rejecter = (store: ApprovalStore, place: string, requestId: string) =>
 //
 // A signature names the phone setup it was made for, and works only while that
 // setup is active (ADR 0011). A decision that names none is refused (ADR 0017).
+//
+// Only a request that the gate checked with GitHub can be approved. An older one
+// can still be read and denied (ADR 0019).
 export function handleDecision(
   store: ApprovalStore,
   secret: string,
@@ -55,6 +58,9 @@ export function handleDecision(
   if (!req) return reject(404, "unknown request");
   if (store.effectiveStatus(req) !== "pending") {
     return reject(409, `already ${store.effectiveStatus(req)}`, setup);
+  }
+  if (decision === "approved" && !store.mergeFacts(requestId)) {
+    return reject(409, "the gate only merges, so this request cannot be approved", setup);
   }
   if (!store.decide(requestId, decision, approverId, setup)) {
     return reject(409, "could not record decision", setup);

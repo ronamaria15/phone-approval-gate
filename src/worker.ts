@@ -1,6 +1,5 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
-import { z } from "zod";
 import { ApprovalStore } from "./approvals.js";
 import { APPROVE_FILES } from "./approve-page.js";
 import { ChromeNotifier } from "./chrome-notify.js";
@@ -24,12 +23,10 @@ export interface Env extends WorkerSettings {
   GATE: Objects;
   ATTACK_CHECK: Objects;
   GATE_COMMIT?: string; // the commit this version was built from, set by `npm run deploy`
-  OWNER_ID?: string;
-  OWNER_NAME?: string;
 }
 
 // The addresses that lead to the gate's data.
-const PATHS = ["/decide", "/mcp", "/spend"];
+const PATHS = ["/decide", "/mcp"];
 
 // The largest body the gate reads. The largest action the phone can show needs
 // about 8 KB, even with every character written as an escape (ADR 0007).
@@ -65,12 +62,12 @@ const same = (a: string, b: string) => timingSafeEqual(digest(a), digest(b));
 
 const bearer = (request: Request) => /^Bearer +(\S+)$/i.exec(request.headers.get("Authorization") ?? "")?.[1] ?? "";
 
-const SpendBody = z.object({ request_id: z.string(), hash: z.string(), command_only: z.literal(true).optional() });
-const refused = (status: number, reason: string) => Response.json({ result: "refused", reason }, { status });
+// Who every decision is recorded for. One gate has one owner.
+const OWNER = "owner";
 
 // Which of the gate's doors an address belongs to. The refusals are counted by it.
 const placeOf = (pathname: string) =>
-  pathname === "/mcp" ? "mcp" : pathname === "/spend" ? "spend" : isSetupPath(pathname) ? "setup" : isApprovePath(pathname) ? "approve" : "decide";
+  pathname === "/mcp" ? "mcp" : isSetupPath(pathname) ? "setup" : isApprovePath(pathname) ? "approve" : "decide";
 
 // The page that shows one request, and its call for the text (ADR 0012).
 const isApprovePath = (pathname: string) => pathname === "/approve/show" || Object.hasOwn(APPROVE_FILES, pathname);
@@ -95,7 +92,6 @@ const commitOf = (env: Env) => env.GATE_COMMIT || "unknown";
 export class Gate {
   private store: ApprovalStore;
   private config: ReturnType<typeof readConfig>;
-  private ownerId: string;
   private commit: string;
   private setups: PhoneSetups;
   private mergeSettings: ReturnType<typeof mergeSettingsOf>;
@@ -106,9 +102,8 @@ export class Gate {
     // The Worker checks this too. The object must not rely on its caller.
     this.config = readConfig(env);
     this.mergeSettings = mergeSettingsOf(env);
-    this.ownerId = env.OWNER_ID ?? "owner";
     this.commit = commitOf(env);
-    const db = openDurableDatabase(state.storage, this.ownerId, env.OWNER_NAME ?? "Owner");
+    const db = openDurableDatabase(state.storage, OWNER, "Owner");
     this.store = new ApprovalStore(db);
     this.setups = new PhoneSetups(db, this.config);
   }
@@ -117,11 +112,11 @@ export class Gate {
     const { protocol, pathname } = new URL(request.url);
     // The constructor has opened the database, so answering at all is the news.
     if (pathname === "/health") return new Response(this.commit);
-    const { webhookSecret, requestCredential, spendCredential, ownerCredential } = this.config;
+    const { webhookSecret, requestCredential, ownerCredential } = this.config;
     const place = placeOf(pathname);
     if (protocol !== "https:") return this.refuseInsecure(request, place);
     if (place !== "decide" && place !== "approve") {
-      const no = this.refuseCaller(request, place, { mcp: requestCredential, spend: spendCredential, setup: ownerCredential }[place]);
+      const no = this.refuseCaller(request, place, { mcp: requestCredential, setup: ownerCredential }[place]);
       if (no) return no;
       const body = await readBody(request);
       if ("problem" in body) {
@@ -131,7 +126,6 @@ export class Gate {
           : new Response("could not read the request", { status: 400 });
       }
       if (place === "mcp") return this.mcp(request, body.text);
-      if (place === "spend") return this.spend(body.text);
       return handleSetup(pathname, body.text, {
         setups: this.setups,
         from: this.config.publicBaseUrl,
@@ -145,7 +139,7 @@ export class Gate {
     const isActive = (setup: string) => this.setups.active()?.id === setup;
     const { status, message } = place === "approve"
       ? handleView(this.store, webhookSecret, params, isActive)
-      : handleDecision(this.store, webhookSecret, params, this.ownerId, isActive);
+      : handleDecision(this.store, webhookSecret, params, OWNER, isActive);
     if (place === "decide" && status === 200) return new Response(message + await this.mergeIfApproved(params.get("request")!));
     // 400 and 403 mean there was no valid signature. Anyone who has one is
     // always told what happened.
@@ -166,7 +160,7 @@ export class Gate {
 
   // The answer to a caller who proved nothing. After too many in a day they all
   // get 429. A good credential or signature never comes here, so a stranger's
-  // flood cannot lock out the owner, the agent, or the executor (ADR 0007).
+  // flood cannot lock out the owner or the agent (ADR 0007).
   private refuseStranger(place: string, message: string, status: number, headers?: Record<string, string>): Response {
     return this.store.isFlooded(place)
       ? new Response("too many refused requests", { status: 429 })
@@ -175,8 +169,8 @@ export class Gate {
 
   // Whether this is any caller's working credential, whichever door it opens.
   private isCredential(given: string): boolean {
-    const { requestCredential, spendCredential, ownerCredential } = this.config;
-    return [requestCredential, spendCredential, ownerCredential].some((known) => same(given, known));
+    const { requestCredential, ownerCredential } = this.config;
+    return [requestCredential, ownerCredential].some((known) => same(given, known));
   }
 
   // Anyone on the way can read what is sent without HTTPS. If that included a
@@ -208,33 +202,10 @@ export class Gate {
   private async mcp(request: Request, body: string): Promise<Response> {
     const { webhookSecret, publicBaseUrl } = this.config;
     const notifier = new ChromeNotifier(this.setups, webhookSecret, publicBaseUrl, this.pushLimitMs);
-    const server = createMcpServer(this.store, notifier, console.error,
-      this.mergeSettings === null ? null : new Merger(this.mergeSettings, this.mergeTimes));
+    const server = createMcpServer(this.store, notifier, console.error, new Merger(this.mergeSettings, this.mergeTimes));
     const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     await server.connect(transport);
     return transport.handleRequest(new Request(request.url, { method: "POST", headers: request.headers, body }));
-  }
-
-  // Spends an approval and hands over the approved action in the same answer,
-  // so the executor runs what was approved and not what someone told it.
-  private spend(text: string): Response {
-    let json: unknown;
-    try {
-      json = JSON.parse(text);
-    } catch {
-      json = null;
-    }
-    const body = SpendBody.safeParse(json);
-    if (!body.success) {
-      this.store.countRefusal("spend", "bad_request");
-      const named = z.object({ request_id: z.string() }).safeParse(json);
-      if (named.success) this.store.noteRefusal(named.data.request_id, "refused", "bad_request");
-      return refused(400, "bad_request");
-    }
-    const { request_id, hash, command_only } = body.data;
-    const outcome = this.store.consume(request_id, hash, command_only); // logs any refusal
-    if (outcome.result === "refused") return refused(409, outcome.reason);
-    return Response.json({ result: "consumed", action: this.store.get(request_id)!.action });
   }
 }
 
@@ -297,7 +268,8 @@ function configOf(env: Env): ReturnType<typeof readConfig> | null {
   }
 }
 
-// A wrong setting for merging stops only that. The log names the setting.
+// A wrong setting for merging stops every new request, but the owner can still set
+// up a phone, and read or deny. The log names the setting.
 function mergeSettingsOf(env: Env) {
   try {
     return readMergeSettings(env);

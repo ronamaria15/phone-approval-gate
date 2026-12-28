@@ -1,6 +1,6 @@
 # phone-approval-gate
 
-A phone-based approval gate for AI agents. An agent describes an action it wants to take, your phone gets a notification with the exact details, and the action runs only if you approve that exact version of it.
+A phone-based approval gate for AI agents. An agent asks to merge a pull request, your phone shows exactly which one and which commit, and the gate merges it only if you approve. It takes no other requests.
 
 This is a teaching project. Each phase is built to teach one core idea, and each phase's notes explain why it's built the way it is.
 
@@ -34,38 +34,43 @@ You need a GitHub account, a free Cloudflare account, an Android phone with Chro
 2. **Deploy it to your Cloudflare account,** with secrets that you make yourself (Parts 1 to 5). Nothing is shared with the owner's gate.
 3. **Connect Claude to it** (Part 6). The connector holds the secret that lets Claude ask, but never approve.
 4. **Register your phone** (Part 7). Install the gate's `/setup` page on your Home screen, enter `OWNER_CREDENTIAL`, and allow notifications. That phone gets the alerts from then on.
-5. **Try it:** approve one request, deny one, and let one run out (Part 8).
-6. **Optional:** let the gate merge pull requests (Part 9), and let nothing else change `main` (Part 10).
+5. **Let the gate merge** (Part 9). Until then it refuses every request, because merging is all it does.
+6. **Try it:** approve one merge, deny one, and let one run out (Part 8).
+7. **Optional:** let nothing else change `main` (Part 10).
 
 **A new phone?** Register it the same way. Only the newest registration works, so the old phone stops at once.
 
 ### Use it in another repository
 
-There is nothing to install or copy there. For approvals:
+There is nothing to install or copy there:
 
 1. In a Claude chat on that repository, check that your gate's connector is on.
 2. Add this to its `CLAUDE.md`:
 
    ```
    ## Phone approval
-   Before you merge, deploy, delete data, or send anything outside this project,
-   call request_approval with the exact action. Go ahead only if check_approval
-   says "approved". Denied, expired, an error, or no answer all mean no.
+   The gate only merges. To merge a pull request, call request_approval with the type
+   merge_pr, the target owner/repo#number, and the params
+   {"commit": "<full id of the newest commit>"}. The gate does the merge as soon as
+   I approve. Never merge yourself.
 
-   To merge a pull request, use the type merge_pr, the target owner/repo#number, and
-   the params {"commit": "<full id of the newest commit>"}. The gate does the merge.
-   Never merge yourself.
+   After asking, tell me in one short message what to approve, and end your turn. Do
+   not sleep, schedule check-ins, or keep calling check_approval. Call it once, when I
+   write again or something else wakes the session, such as a GitHub event. If it is
+   still pending, say so and end your turn again. Do not start work that needs the
+   merge before it says "merged". Pending, denied, expired, an error, or no answer
+   all mean no.
+
+   Before you delete data, deploy in any way other than a merge, or send anything
+   outside this project, ask me in the chat with the exact action, and end your turn.
+   No answer means no.
    ```
-
-   Leave out the second paragraph if you do not set up merging there.
-
-For merging with one tap, also:
 
 3. Give the gate's GitHub App access to the repository: on GitHub, **Settings > Applications > Installed GitHub Apps > Configure**.
 4. Add the repository and its checks to `MERGE_REPOS` in Cloudflare, after a `;`, and select **Deploy**: `you/first: test; you/second: build`. It needs at least one check from GitHub Actions, and its main branch must be called `main`.
 5. To stop merges that go around the gate, add the rule from Part 10 there too. That needs a public repository or GitHub Pro.
 
-**Without a rule like that, `CLAUDE.md` is only a request to the agent.** The gate can enforce only what it does itself, and today that is merging.
+**Without a rule like that, `CLAUDE.md` is only a request to the agent.** The gate can enforce only what it does itself, and that is merging. It refuses every other request, so that an Approve never means only "Claude may go on".
 
 All your repositories share the limits of 5 new requests an hour and 20 a day.
 
@@ -74,7 +79,7 @@ All your repositories share the limits of 5 new requests an hour and 20 a day.
 Ordered from what we'll build first to what we're aiming for.
 
 ### Phase 1: Local approval loop (done)
-- **Gate a single action from a local agent.** Claude Code asks to run a deploy script. You approve on your phone, and the script runs only with that approval.
+- **Gate a single action.** Claude Code asks to merge a pull request. You approve on your phone, and the gate merges only with that approval.
 - **Learn the trust model.** Show what happens when the agent changes parameters after approval (it's rejected), and when you ignore the request (it expires).
 
 ### Phase 2: Phone notifications
@@ -107,36 +112,20 @@ Ordered from what we'll build first to what we're aiming for.
 - **Phase 1, step 1 (done):** the core rules, the MCP tools, and tests.
 - **Phase 1, step 2 (done):** a signed webhook that records the decision, and idempotency keys for retries (ADR 0002). Its alerts went through ntfy, which is gone (ADR 0017).
 - **Phase 1, step 3 (done):** requests and decisions are saved, with an append-only audit log, and a `users` table so every decision names its approver (ADR 0003). They were in a SQLite file on one computer, which is gone (ADR 0018).
-- **Phase 1, step 4 (done in code, the executor is not in daily use):** single-use approvals and an executor that runs an action only with a valid, unused approval (ADR 0004).
-- **Phase 2, hosting (done):** the gate is a Cloudflare Worker that stores requests and decisions in a Durable Object (ADR 0005). It is the only gate: the local server is gone (ADR 0018). Remote agents can ask and check over HTTPS, and a remote executor can spend an approval (ADR 0006). Floods and oversized requests are limited (ADR 0007). Each merge deploys it once the tests pass, and a health check reports a bad deploy (ADR 0008). It is live, set up by the owner by following [docs/SETUP.md](docs/SETUP.md). The Worker, and the package in `package.json`, keep the project's first name, `phone-agent-gate`: another Worker name would start with an empty database.
+- **Phase 1, step 4 (done):** single-use approvals (ADR 0004). The program that ran approved commands is gone: the gate takes only merges, which it does itself (ADR 0019).
+- **Phase 2, hosting (done):** the gate is a Cloudflare Worker that stores requests and decisions in a Durable Object (ADR 0005). It is the only gate: the local server is gone (ADR 0018). Remote agents can ask and check over HTTPS (ADR 0006). Floods and oversized requests are limited (ADR 0007). Each merge deploys it once the tests pass, and a health check reports a bad deploy (ADR 0008). It is live, set up by the owner by following [docs/SETUP.md](docs/SETUP.md). The Worker, and the package in `package.json`, keep the project's first name, `phone-agent-gate`: another Worker name would start with an empty database.
 - **Phase 2, alerts through Chrome (done, and tried by the owner on a real phone):** the gate alerts one phone, through Chrome, and in no other way (ADR 0009 and ADR 0017). The owner sets it up at `/setup` (ADR 0011). Tapping the alert opens a page of the gate that shows the whole request, with Approve and Deny (ADR 0012). After a clear result it closes itself in 10 seconds (ADR 0016).
-- **First real gated action (tried with the real GitHub on 2026-12-27):** the gate merges a pull request right after the owner approves it (ADR 0013, ADR 0014, and ADR 0015). It stays off until the owner adds the settings, following Part 9 of [docs/SETUP.md](docs/SETUP.md).
-
-## Running a gated action
-
-Set `GATE_URL` to the gate's address and `SPEND_CREDENTIAL` to its spend credential, then run:
-
-```bash
-node dist/execute.js --request <request_id> --hash <hash>
-```
-
-The command is part of the approval, as `params: {"command": "npm", "args": ["publish"]}`. The executor runs exactly that, without a shell, and does not accept a command from its caller. Your phone shows the same command, then the exact type and target, then the agent's own summary. If an action has no command, it shows the exact type, target, and params, then the summary. Unusual characters are shown as escapes, such as `\u202e`, so nothing can hide. A request that cannot be shown in full is refused.
-
-It runs only if the approval is approved, unexpired, unused, and matches the hash. Otherwise it's refused with exit code 2, and nothing runs.
-
-The executor spends the approval over HTTPS and runs the action that comes back in the same answer, after checking it against the hash.
-
-If the gate cannot be reached, takes longer than 15 seconds, redirects, or answers in any unexpected way, nothing runs. It does not try again. If the answer to a successful spend was lost, that approval is used up, so ask for a new one. An action with no command is refused and not used up, because this executor only runs commands. The approved command never sees `SPEND_CREDENTIAL` in its environment.
+- **First real gated action (tried with the real GitHub on 2026-12-27):** the gate merges a pull request right after the owner approves it (ADR 0013, ADR 0014, and ADR 0015). Until the owner adds the settings, following Part 9 of [docs/SETUP.md](docs/SETUP.md), the gate refuses every request.
 
 ## Merging a pull request
 
-The gate can merge by itself, with its own GitHub App. The agent asks with the type `merge_pr`, a target such as `owner/repo#14`, and the params `{"commit": "<the full id of the newest commit>"}`.
+The gate merges by itself, with its own GitHub App, and does nothing else. A request of any other type is refused before the owner is asked, and the answer tells the agent to ask in the chat (ADR 0019). The agent asks with the type `merge_pr`, a target such as `owner/repo#14`, and the params `{"commit": "<the full id of the newest commit>"}`.
 
 1. The gate asks GitHub whether that pull request is ready: open, not a draft, not from a fork, into `main`, no conflict, this commit as its newest, and the checks that the settings name passed. If not, the owner is not asked.
 2. The page on the phone shows which pull request it is and what GitHub says about it, then the exact details. **Ask Claude about this** opens your own Claude with a question about the pull request filled in. Its answer can be wrong, and it approves nothing (ADR 0016).
-3. After Approve, the gate checks again, spends the approval, and merges. The page says how it ended, and `check_approval` says it in `merge`: merged, not merged and why, or not known, if GitHub's answer was lost.
+3. After Approve, the gate checks again, spends the approval, and merges. The page says how it ended, and `check_approval` says it in `merge`: merged, not merged and why, or not known, if GitHub's answer was lost. The agent does not have to stay for that: it asks, ends its turn, and checks once when something wakes it.
 
-The merge commit has the owner's name and email. `/spend` refuses such an approval, with the reason `wrong_executor`. On a private repository on GitHub's free plan, nothing stops someone with write access from merging around the gate (ADR 0013). This repository is public, and a rule lets only the gate change `main` (Part 10 of [docs/SETUP.md](docs/SETUP.md)).
+The merge commit has the owner's name and email. A request from an older version, which the gate cannot carry out, can still be read and denied, but not approved. On a private repository on GitHub's free plan, nothing stops someone with write access from merging around the gate (ADR 0013). This repository is public, and a rule lets only the gate change `main` (Part 10 of [docs/SETUP.md](docs/SETUP.md)).
 
 ## The Cloudflare Worker
 
@@ -145,7 +134,6 @@ The merge commit has the owner's name and email. `/spend` refuses such an approv
 | Address | Who calls it | What it needs |
 |---|---|---|
 | `POST /mcp` | The agent, with the tools `request_approval` and `check_approval` | `Authorization: Bearer <REQUEST_CREDENTIAL>` |
-| `POST /spend` | The executor, with `{"request_id": "...", "hash": "..."}`, and `"command_only": true` if it only runs commands | `Authorization: Bearer <SPEND_CREDENTIAL>` |
 | `POST /decide` | The buttons on the approval page | A signature for this answer, as `Authorization: Signed ...`. It names the phone setup, and works only while that setup is active. A signature in an address never counts |
 | `GET /approve`, and its script and style | You, by tapping an alert from Chrome | Nothing to open them, and opening decides nothing |
 | `POST /approve/show` | That page, for the text of one request | Its own kind of signature, in the same header. It cannot approve or deny |
@@ -154,14 +142,14 @@ The merge commit has the owner's name and email. `/spend` refuses such an approv
 | `GET /setup`, and its script, service worker, manifest, and icons | You, in Chrome on the phone | Nothing to open them |
 | `POST /setup/list`, `/setup/save` | That page, to list the phone setups and to add one | `Authorization: Bearer <OWNER_CREDENTIAL>` |
 
-A successful spend answers 200 with `{"result": "consumed", "action": {...}}`. A refusal answers `{"result": "refused", "reason": "..."}` with status 409, or 400 if the request makes no sense. A missing or wrong credential always gets the same 401.
+A missing or wrong credential always gets the same 401.
 
 ### Limits
 
 | Limit | What happens past it |
 |---|---|
 | 5 new requests in any hour, and 20 in any 24 hours | `request_approval` returns an error, and the phone stays quiet |
-| 1200 audit events in an hour, mostly checks | `check_approval` answers `rate_limited`. New requests, decisions, and spends still work |
+| 1200 audit events in an hour, mostly checks | `check_approval` answers `rate_limited`. New requests, decisions, and merges still work |
 | 32 KB for each request body | 413 |
 | 100 refused callers a day at each address | Callers without a valid credential or signature get 429 |
 
@@ -175,12 +163,10 @@ The rules are in `ApprovalStore`, which talks to a small interface in `src/datab
 |---|---|---|
 | `WEBHOOK_SECRET` | yes | Signs the answers that an alert carries, Approve and Deny |
 | `REQUEST_CREDENTIAL` | yes | Lets an agent ask and check |
-| `SPEND_CREDENTIAL` | yes | Lets an executor spend an approval |
 | `OWNER_CREDENTIAL` | yes | Lets the owner set up a phone. Never give it to Claude |
 | `PUBLIC_BASE_URL` | yes | The Worker's own `https://` address, with nothing after the host |
-| `OWNER_ID`, `OWNER_NAME` | no | The id of the approver, recorded on every decision, and a name for it. They default to `owner` and `Owner` |
 
-These five are for merging. Without any of them, merging is off. If one is missing or wrong, only merging stops, and `/health` says so.
+These five are for merging. Without them, or if one is missing or wrong, the gate refuses every new request. Then the owner can still set up a phone, and read or deny what waits. If only some are there, or one is wrong, `/health` says so.
 
 | Setting | Purpose |
 |---|---|
@@ -189,11 +175,11 @@ These five are for merging. Without any of them, merging is off. If one is missi
 | `MERGE_REPOS` | Which repositories, and the checks each needs: `owner/one: test, lint; owner/two: build`. At least one check each, reported by GitHub Actions, by the job's name alone |
 | `MERGE_NAME`, `MERGE_EMAIL` | The author and committer of every merge commit |
 
-`WEBHOOK_SECRET` and the three credentials must each be at least 32 characters with no spaces, and all different. `openssl rand -hex 32` makes a good one; run it once for each. If anything is missing, weak, or shared, the Worker refuses everything with status 503 (`/health` says `not configured`), and its log names the setting without showing the value.
+`WEBHOOK_SECRET` and the two credentials must each be at least 32 characters with no spaces, and all different. `openssl rand -hex 32` makes a good one; run it once for each. If anything is missing, weak, or shared, the Worker refuses everything with status 503 (`/health` says `not configured`), and its log names the setting without showing the value.
 
 ### Connecting Claude
 
-Add a custom connector with the address `https://<your worker>/mcp` and a request header named `authorization` with the value `Bearer <REQUEST_CREDENTIAL>`. Claude's [connector guide](https://claude.com/docs/connectors/custom/remote-mcp) shows where (checked 2026-12-26). Never give Claude the spend credential. The owner uses it this way with the deployed gate.
+Add a custom connector with the address `https://<your worker>/mcp` and a request header named `authorization` with the value `Bearer <REQUEST_CREDENTIAL>`. Claude's [connector guide](https://claude.com/docs/connectors/custom/remote-mcp) shows where (checked 2026-12-26). Never give Claude `OWNER_CREDENTIAL`. The owner uses it this way with the deployed gate.
 
 ### Deploying
 
@@ -223,7 +209,7 @@ Refusals that belong to a request are in the `events` table with everything else
 SELECT * FROM refusals ORDER BY day DESC;
 ```
 
-If you see `exposed_credential`, replace that credential: a working one was sent without HTTPS, where others could read it. A row with the reason `other_credential` deserves a look: someone used one of the credentials at an address that another one opens, such as the agent's to spend.
+If you see `exposed_credential`, replace that credential: a working one was sent without HTTPS, where others could read it. A row with the reason `other_credential` deserves a look: someone used one of the credentials at an address that another one opens, such as the agent's to set up a phone.
 
 ## Running the tests
 
@@ -245,7 +231,7 @@ The gate (Worker) ---push---->  Chrome  ----->  Phone (Approve / Deny)
    |_____________ signed answer <_________________|
    |
    v
-Executor (checks approval hash before acting)
+GitHub (the gate checks the approval, spends it, and merges)
 ```
 
 ## License

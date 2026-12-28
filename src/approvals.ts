@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { commandOf, requireShowable } from "./command.js";
+import { requireShowable } from "./describe.js";
 import type { GateDatabase } from "./database.js";
 import type { MergeFacts, MergeState } from "./merge.js";
 
@@ -8,7 +8,7 @@ import type { MergeFacts, MergeState } from "./merge.js";
 export interface Action {
   type: string;                       // e.g. "merge_pr"
   target: string;                     // e.g. "ronamaria15/journal#14"
-  params: Record<string, unknown>;    // exact parameters the executor will use
+  params: Record<string, unknown>;    // exactly what the gate will act on
   summary: string;                    // short human-readable line for the phone
 }
 
@@ -29,10 +29,11 @@ export interface ApprovalRequest {
 
 export type ConsumeResult =
   | { result: "consumed" }
-  | { result: "refused"; reason: "not_found" | "hash_mismatch" | "not_approved" | "already_consumed" | "expired" | "no_command" | "wrong_executor" };
+  | { result: "refused"; reason: "not_found" | "hash_mismatch" | "not_approved" | "already_consumed" | "expired" | "not_a_merge" };
 
 export type CheckResult =
-  | { result: "approved"; merge?: MergeState } // `merge` only if the gate itself merges
+  | { result: "approved"; merge: MergeState }
+  | { result: "refused"; reason: string } // approved before the gate only merged
   | { result: "pending" }
   | { result: "denied" }
   | { result: "expired" }
@@ -50,6 +51,9 @@ const LARGEST_BLOCK = 1_000_000;
 // The gate never begins a merge later than this after the owner's answer, and
 // one takes less than half of it. So after this, none can still be running.
 const MERGE_ENDS_WITHIN_MS = 60_000;
+
+// For an approval that the gate cannot carry out itself (ADR 0019).
+const NOT_A_MERGE = "this gate only merges pull requests, so this approval counts for nothing. For anything else, ask the owner in the chat";
 
 export class LimitReached extends Error {
   constructor(readonly reason: "too_many_requests" | "too_many_calls", message: string) {
@@ -109,12 +113,11 @@ function toRequest(row: RequestRow): ApprovalRequest {
   };
 }
 
-function refusalReason(row: RequestRow, hash: string, now: number) {
+function refusalReason(row: RequestRow, hash: string) {
   if (row.hash !== hash) return "hash_mismatch" as const;
   if (row.consumed_at !== null) return "already_consumed" as const;
   if (row.status !== "approved") return "not_approved" as const;
-  if (row.expires_at <= now) return "expired" as const;
-  return "not_approved" as const;
+  return "expired" as const;
 }
 
 // Every change and its audit event share one transaction, so neither is ever
@@ -212,10 +215,10 @@ export class ApprovalStore {
     return row !== undefined && row.at > this.now() - HOUR_MS;
   }
 
-  // `facts` are there only if the gate asked GitHub first, and will merge this
-  // itself. No other request can ever merge (ADR 0014).
-  create(action: Action, ttlMs: number, idempotencyKey: string | null = null, facts?: MergeFacts): ApprovalRequest {
-    return this.db.transaction(() => this.insert(action, ttlMs, idempotencyKey, facts));
+  // `facts` are what GitHub said about the merge. Without them there is no
+  // request, so the gate can carry out every request that it takes (ADR 0019).
+  create(action: Action, ttlMs: number, facts: MergeFacts): ApprovalRequest {
+    return this.db.transaction(() => this.insert(action, ttlMs, null, facts));
   }
 
   // Throws if there were too many new requests. Each one reaches the owner's
@@ -232,6 +235,7 @@ export class ApprovalStore {
   }
 
   private insert(action: Action, ttlMs: number, idempotencyKey: string | null, facts?: MergeFacts): ApprovalRequest {
+    if (!facts) throw new Error("GitHub was not asked about this merge");
     requireShowable(action);
     const createdAt = this.now();
     this.requireRoom(createdAt);
@@ -243,8 +247,8 @@ export class ApprovalStore {
       id, action.type, action.target, canonical(action.params), action.summary, hash,
       idempotencyKey, createdAt, createdAt + ttlMs);
     this.logEvent(id, null, "requested", { type: action.type, target: action.target, idempotency_key: idempotencyKey });
-    if (facts) this.logEvent(id, null, "merge_ready", facts);
-    // The phone and the executor both get the stored action. It must be the one
+    this.logEvent(id, null, "merge_ready", facts);
+    // The phone and the merge both get the stored action. It must be the one
     // that was asked for, and throwing here undoes the insert.
     const stored = this.get(id)!;
     if (hashAction(stored.action) !== hash) throw new Error("this action cannot be stored exactly");
@@ -253,7 +257,8 @@ export class ApprovalStore {
 
   // ADR 0002: the same key and action returns the existing request, so a
   // retry does not create a second question. A key reused for a different
-  // action is rejected, never silently matched to the wrong request.
+  // action is rejected, never silently matched to the wrong request. Only a
+  // retry can do without `facts`.
   createWithKey(action: Action, ttlMs: number, key: string, facts?: MergeFacts): { request: ApprovalRequest; reused: boolean } {
     const outcome = this.db.transaction(() => {
       const [row] = this.db.all<RequestRow>("SELECT * FROM requests WHERE idempotency_key = ?", key);
@@ -276,8 +281,9 @@ export class ApprovalStore {
     return outcome;
   }
 
-  hasKey(key: string): boolean {
-    return this.db.all("SELECT 1 FROM requests WHERE idempotency_key = ?", key).length > 0;
+  // The request that a retry with this key names, if there is one.
+  idOf(key: string): string | undefined {
+    return this.db.all<{ id: string }>("SELECT id FROM requests WHERE idempotency_key = ?", key)[0]?.id;
   }
 
   private mergeEvent<T>(id: string, event: "merge_ready" | "merge_ended"): T | undefined {
@@ -294,7 +300,8 @@ export class ApprovalStore {
     this.logEvent(id, null, "merge_ended", outcome);
   }
 
-  // How the merge of an approved request ended, if the gate merges it. If the
+  // How the merge of an approved request ended. An approval from before the gate
+  // only merged can have none. If the
   // gate stopped in between, there is no entry. Whether the approval was spent
   // then says what can have happened.
   mergeState(req: ApprovalRequest): MergeState | undefined {
@@ -329,21 +336,11 @@ export class ApprovalStore {
     });
   }
 
-  // ADR 0004: spend an approval. Succeeds at most once per request; the
-  // WHERE clause and the trigger both guard against a second use. An executor
-  // that can only run commands says so, and then an approval without one is
-  // refused and not used up.
-  // An approval that the gate itself merges from is refused here too, and one
-  // that it does not merge from is refused by consumeForMerge.
-  consume(id: string, hash: string, commandOnly = false): ConsumeResult {
-    return this.spend(id, hash, commandOnly, false);
-  }
-
-  consumeForMerge(id: string, hash: string): ConsumeResult {
-    return this.spend(id, hash, false, true);
-  }
-
-  private spend(id: string, hash: string, commandOnly: boolean, forMerge: boolean): ConsumeResult {
+  // ADR 0004: spend an approval, right before the merge. Succeeds at most once
+  // for a request: the WHERE clause and the trigger both guard against a second
+  // use. It must begin soon after the answer, because later the gate has already
+  // said that it did not (ADR 0014).
+  consume(id: string, hash: string): ConsumeResult {
     const now = this.now();
     return this.db.transaction((): ConsumeResult => {
       const [row] = this.db.all<RequestRow>("SELECT * FROM requests WHERE id = ?", id);
@@ -351,28 +348,18 @@ export class ApprovalStore {
         this.countRefusal("spend", "not_found");
         return { result: "refused", reason: "not_found" };
       }
-      const late = forMerge && (row.decided_at ?? 0) + MERGE_ENDS_WITHIN_MS <= now;
-      if (forMerge !== (this.mergeFacts(id) !== undefined) || late) {
-        const reason = late ? "expired" : "wrong_executor";
-        this.refuseRequest(id, "spend", "refused", reason);
-        return { result: "refused", reason };
-      }
-      if (commandOnly && !commandOf(JSON.parse(row.params_json))) {
-        this.refuseRequest(id, "spend", "refused", "no_command");
-        return { result: "refused", reason: "no_command" };
-      }
-
-      const changed = this.db.all(`UPDATE requests SET consumed_at = ?
+      const isMerge = this.mergeFacts(id) !== undefined;
+      const changed = isMerge ? this.db.all(`UPDATE requests SET consumed_at = ?
         WHERE id = ? AND hash = ? AND status = 'approved'
-          AND consumed_at IS NULL AND expires_at > ?
-        RETURNING id`, now, id, hash, now);
+          AND consumed_at IS NULL AND expires_at > ? AND decided_at > ?
+        RETURNING id`, now, id, hash, now, now - MERGE_ENDS_WITHIN_MS) : [];
 
       if (changed.length === 1) {
         this.logEvent(id, null, "consumed", { hash });
         return { result: "consumed" };
       }
 
-      const reason = refusalReason(row, hash, now);
+      const reason = isMerge ? refusalReason(row, hash) : "not_a_merge";
       this.refuseRequest(id, "spend", "refused", reason);
       return { result: "refused", reason };
     });
@@ -385,8 +372,8 @@ export class ApprovalStore {
     return req.status;
   }
 
-  // The executor calls this with the hash of the action it is about to run.
-  // Approval only counts if the hash matches what was approved.
+  // What the agent is told. An approval only counts if the hash matches what was
+  // approved, and if the gate itself carries it out.
   check(id: string, hash: string): CheckResult {
     const req = this.get(id);
     if (!req) {
@@ -404,7 +391,7 @@ export class ApprovalStore {
         : (() => {
             const status = this.effectiveStatus(req);
             const merge = this.mergeState(req);
-            if (status === "approved") return merge ? { result: "approved", merge } : { result: "approved" };
+            if (status === "approved") return merge ? { result: "approved", merge } : { result: "refused", reason: NOT_A_MERGE };
             if (status === "denied") return { result: "denied" };
             if (status === "expired") return { result: "expired" };
             return { result: "pending" };

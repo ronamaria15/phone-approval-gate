@@ -5,14 +5,12 @@ import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 
 export const SECRET = "s".repeat(32); // the shortest secret the gate accepts
 export const REQUEST_CREDENTIAL = "r".repeat(32);
-export const SPEND_CREDENTIAL = "p".repeat(32);
 export const OWNER_CREDENTIAL = "o".repeat(32);
 
-// A complete, valid configuration. None of these values are real.
+// Everything that is required. Merging is not set up. None of these values are real.
 export const CONFIG: Record<string, string> = {
   WEBHOOK_SECRET: SECRET,
   REQUEST_CREDENTIAL,
-  SPEND_CREDENTIAL,
   OWNER_CREDENTIAL,
   PUBLIC_BASE_URL: "https://gate.example",
 };

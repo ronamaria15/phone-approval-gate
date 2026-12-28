@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { openDurableDatabase, type DurableStorage } from "../durable-db.js";
 import { pressHeader } from "./phone.js";
 import { SHIPPED } from "./shipped-schema.js";
-import { SPEND_CREDENTIAL, simulate } from "./simulator.js";
+import { CONFIG, simulate } from "./simulator.js";
 
 // The live gate has a real log and a real phone, and every deploy opens them.
 // These tests start from what each version left behind, never from today's code.
@@ -36,7 +36,9 @@ const DATA: Record<number, string> = {
   5: `INSERT INTO phone_setups VALUES (1, 'phone1', 'https://fcm.googleapis.com/fcm/send/old', 'p', 'a', '${SEAL}', 7);
     INSERT INTO push_key VALUES ('public', 'private', 7);`,
   6: `INSERT INTO requests VALUES ('merged', 'merge_pr', 'o/r#1', '{"commit":"${"c".repeat(40)}"}', 'merge', '${MERGE}', NULL, 'approved', 1, ${later}, 2, 'phone', 'owner', 3);
-    INSERT INTO events (request_id, event, detail_json, at) VALUES ('merged', 'merge_ready', '{"title":"t","files":1,"checks":["test"]}', 1), ('merged', 'merge_ended', '{"result":"merged"}', 4);`,
+    INSERT INTO requests VALUES ('merge-waits', 'merge_pr', 'o/r#1', '{"commit":"${"c".repeat(40)}"}', 'merge', '${MERGE}', NULL, 'pending', 1, ${later}, NULL, NULL, NULL, NULL);
+    INSERT INTO events (request_id, event, detail_json, at) VALUES ('merged', 'merge_ready', '{"title":"t","files":1,"checks":["test"]}', 1), ('merged', 'merge_ended', '{"result":"merged"}', 4),
+      ('merge-waits', 'merge_ready', '{"title":"t","files":1,"checks":["test"]}', 1);`,
 };
 // How a version was written down, the same way since version 2.
 const VERSION_TABLE = "CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)";
@@ -70,7 +72,7 @@ test("every version of a Durable Object upgrades to the schema of a new one, and
 
   for (const version of VERSIONS) await t.test(`from version ${version}`, async () => {
     const object = `from ${version}`;
-    assert.equal(before[version].requests.length, version < 6 ? 4 : 5);
+    assert.equal(before[version].requests.length, version < 6 ? 4 : 6);
     assert.deepEqual(before[version].schema_version, [{ version }]);
     assert.deepEqual(await schema(object), fresh);
     assert.deepEqual(await sql("SELECT version FROM schema_version", object), [{ version: NEWEST }]);
@@ -78,20 +80,22 @@ test("every version of a Durable Object upgrades to the schema of a new one, and
       if (table !== "schema_version") assert.deepEqual(await sql(`SELECT * FROM ${table}`, object), rows, table);
     }
 
-    // The old data still means the same.
-    const spend = async (id: string, extra = {}) => {
-      const res = await callObject("/spend", JSON.stringify({ request_id: id, hash: COMMAND, ...extra }), object, { Authorization: `Bearer ${SPEND_CREDENTIAL}` });
-      const { result, reason } = await res.json() as { result: string; reason?: string };
-      return reason ?? result;
+    // The old data is still there to read, but nothing is approved from it.
+    const check = async (id: string, hash = COMMAND) => {
+      const res = await callObject("/mcp", JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "check_approval", arguments: { request_id: id, hash } } }), object,
+        { Authorization: `Bearer ${CONFIG.REQUEST_CREDENTIAL}`, "Content-Type": "application/json", Accept: "application/json, text/event-stream" });
+      return JSON.parse((await res.json() as any).result.content[0].text) as { result: string; merge?: unknown };
     };
-    assert.equal(await spend("approved"), "consumed");
-    assert.equal(await spend("approved"), "already_consumed");
-    assert.equal(await spend("spent"), "already_consumed");
-    assert.equal(await spend("denied"), "not_approved");
-    assert.equal(await spend("waiting", { command_only: "bad" }), "bad_request"); // this refusal uses the index of version 4
+    for (const [id, result] of [["approved", "refused"], ["spent", "refused"], ["denied", "denied"], ["waiting", "pending"]]) assert.equal((await check(id)).result, result, id);
     // The phone that was set up in version 5 answers without a new setup.
-    const press = await callObject("/decide", "", object, pressHeader({ id: "waiting", expiresAt: later }, "phone1"));
-    assert.equal(await press.text(), version < 5 ? "this phone setup is not active" : "recorded: approved");
+    const press = async (id: string, decision: "approved" | "denied") => (await callObject("/decide", "", object, pressHeader({ id, expiresAt: later }, "phone1", decision))).text();
+    const inactive = "this phone setup is not active";
+    assert.equal(await press("waiting", "approved"), version < 5 ? inactive : "the gate only merges, so this request cannot be approved");
+    assert.equal(await press("waiting", "denied"), version < 5 ? inactive : "recorded: denied");
+    if (version < 6) return;
+    assert.deepEqual(await check("merged", MERGE), { result: "approved", merge: { result: "merged" } });
+    // A merge that waited goes on. Here it stops, because merging is not set up.
+    assert.match(await press("merge-waits", "approved"), /^recorded: approved\nNOT merged: merging is not set up/);
   });
 });
 

@@ -31,15 +31,17 @@ If a task seems to need one of these relaxed, stop and ask the owner.
 
 ## Phone approval
 
-Before you merge, deploy, delete data, or send anything outside this project:
+The gate only merges, and it does the merge itself. To merge a pull request:
 
-1. Call `request_approval` with the exact action.
-2. Wait, and check with `check_approval`.
-3. Go ahead only if the result is `approved`, and do exactly what was approved.
+1. Call `request_approval` with the type `merge_pr`, the target `owner/repo#number`, and the params `{"commit": "<full id of the newest commit>"}`.
+2. Tell the owner in one short message what to approve, and end your turn. Do not sleep, schedule check-ins, or call `check_approval` again and again: nothing depends on you staying.
+3. Call `check_approval` once, and only when the owner writes again or something else wakes the session, such as a GitHub event for that pull request. If it is still pending, say so and end your turn again.
 
-Denied, expired, an error, or no answer all mean no. If anything changes, ask again.
+Never merge yourself, and do not start work that depends on the merge until `check_approval` says `merged`. Pending, denied, expired, an error, or no answer all mean no. If anything changes, ask again.
 
-Pushing a task branch and opening its PR do not need this. An approval does not lift the limits under "Unattended runs". GitHub enforces it for merges into `main` (task 3.3). Nothing enforces the rest yet, so follow it yourself.
+Before you delete data, deploy in any way other than a merge, or send anything outside this project, ask the owner in the chat with the exact action, and end your turn. Do exactly what the owner said yes to. No answer means no. The gate refuses such requests.
+
+Pushing a task branch and opening its PR do not need this. An approval does not lift the limits under "Unattended runs". GitHub enforces it for merges into `main` (task 3.3). Nothing enforces the rest, so follow it yourself.
 
 ## Unattended runs
 

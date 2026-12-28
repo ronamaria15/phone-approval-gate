@@ -1,6 +1,6 @@
 # 0018: The Worker is the only gate, and the local server is removed
 
-- **Status:** Accepted when the owner merges this
+- **Status:** Accepted when the owner merges this. ADR 0019 removes the executor (point 2).
 - **Date:** 2026-12-28
 - **Replaces:** the storage in a SQLite file (points 1 and 5 of ADR 0003), the executor that opens that file (point 2 of ADR 0004), and the second adapter in ADR 0005
 

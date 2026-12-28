@@ -5,9 +5,9 @@ These are the owner's steps for tasks 2.5a, 2.5d, 2.6, and 3.2. You need an Andr
 **This is not your repository?** Make your own copy first, as [the README](../README.md#set-up-your-own-gate) says. One gate serves one person and one phone.
 
 - **Your gate works, and you want it to merge?** Go to [Part 9](#part-9-let-the-gate-merge-task-32).
-- **Starting from nothing?** Do Parts 1 to 8 in order. Part 9 is optional.
+- **Starting from nothing?** Do Parts 1 to 7 in order, then Part 9, and then Part 8. The gate only merges pull requests, so without Part 9 it refuses every request.
 
-How it works: Claude asks. The gate sends an alert to Chrome on your phone, which says only that something is waiting. You tap it, and a page of the gate shows the whole request with **Approve** and **Deny**. Nothing runs unless you press **Approve** there.
+How it works: Claude asks. The gate sends an alert to Chrome on your phone, which says only that something is waiting. You tap it, and a page of the gate shows the whole request with **Approve** and **Deny**. Nothing is merged unless you press **Approve** there.
 
 **Never paste a secret into a chat, a GitHub comment, or this repository.** Copy it from your password manager straight into the field that needs it. Claude never needs to see one.
 
@@ -15,7 +15,7 @@ Menu names come from the vendors' documentation, read on 2026-12-26. Steps marke
 
 ## Part 1: Make the secrets
 
-In your password manager, use the generator to make **four different** passwords. For each, choose:
+In your password manager, use the generator to make **three different** passwords. For each, choose:
 
 - Length: **40**
 - Capital letters, small letters, and digits: **on**
@@ -27,7 +27,6 @@ Save them under these names:
 |---|---|
 | `WEBHOOK_SECRET` | Signs the Approve and Deny buttons. Whoever has it can approve |
 | `REQUEST_CREDENTIAL` | Lets Claude ask and check |
-| `SPEND_CREDENTIAL` | Lets a program on another computer use an approval. Never give it to Claude |
 | `OWNER_CREDENTIAL` | Lets you set up your phone. Whoever has it can put their own phone in place of yours, and approve. **Never give it to Claude** |
 
 Do not make up a password yourself, and do not use a shorter one. The gate refuses everything if a secret is under 32 characters or used twice.
@@ -77,17 +76,16 @@ If the issue exists but your phone stayed quiet, fix the notification settings n
 
 ## Part 4: Add the secrets
 
-In Cloudflare, open the Worker, then **Settings > Variables and Secrets > Add** ([Cloudflare's guide](https://developers.cloudflare.com/workers/configuration/environment-variables/), checked 2026-12-26 through a search summary only). Add all five, then select **Deploy**:
+In Cloudflare, open the Worker, then **Settings > Variables and Secrets > Add** ([Cloudflare's guide](https://developers.cloudflare.com/workers/configuration/environment-variables/), checked 2026-12-26 through a search summary only). Add all four, then select **Deploy**:
 
 | Type | Name | Value |
 |---|---|---|
 | Secret | `WEBHOOK_SECRET` | from your password manager |
 | Secret | `REQUEST_CREDENTIAL` | from your password manager |
-| Secret | `SPEND_CREDENTIAL` | from your password manager |
 | Secret | `OWNER_CREDENTIAL` | from your password manager |
 | Text | `PUBLIC_BASE_URL` | the address from Part 2, with nothing after `workers.dev` |
 
-For the first four, check that the type is **Secret** before you save. A **Text** value stays readable. Do not add `GATE_COMMIT`; each deploy sets it.
+For the first three, check that the type is **Secret** before you save. A **Text** value stays readable. Do not add `GATE_COMMIT`; each deploy sets it.
 
 ## Part 5: Check the gate
 
@@ -112,7 +110,7 @@ Then give Cloudflare's key fewer rights, if you can **(?)**. In **My Profile > A
 
 4. Select **Add**.
 
-Check twice that you did not paste `SPEND_CREDENTIAL`.
+Check twice that you did not paste `OWNER_CREDENTIAL` or `WEBHOOK_SECRET`.
 
 ## Part 7: Set up this phone
 
@@ -146,7 +144,7 @@ To look at the list later, open the page, paste the secret, and tap **Only show 
 
 Set the phone up again when you get a new phone, clear Chrome's data, or change `OWNER_CREDENTIAL` or `WEBHOOK_SECRET`. Only the newest setup works.
 
-Now do [Part 8](#part-8-try-it-task-26).
+Now do [Part 9](#part-9-let-the-gate-merge-task-32), up to **Try it**, and then [Part 8](#part-8-try-it-task-26).
 
 ### If something else shows
 
@@ -169,31 +167,25 @@ Never include the secret when you tell Claude what you saw.
 
 ## Part 8: Try it (task 2.6)
 
-This is the full test. Nothing runs in it: the requests only ask, and wait for your answer. Start a new Claude chat with the connector turned on.
+The gate takes only merges, so do [Part 9](#part-9-let-the-gate-merge-task-32) first, up to **Try it** there. Then ask Claude for four harmless pull requests, such as a corrected word. **Approve also deploys the gate**, because `main` does. Start a new Claude chat with the connector turned on.
 
-1. **Approve.** Send Claude:
-
-   > Use Phone gate to request approval. Type `run_command`, target `phone test`, params `{"command": "echo", "args": ["hello from the real command"]}`, summary `This summary says something else`, valid for 10 minutes. Tell me the request id and any notification_error, then wait for me.
+1. **Look and approve.** Say: `Use Phone gate to ask for the merge of pull request #... Tell me any notification_error.` Claude asks, and then its turn ends.
 
    - An alert should come: **Phone gate: a request is waiting**, with the time until which you can answer. It does not say what the request is. If it says **Possible spam**, tap **Show notification**, then **Always allow**.
    - Tap it. A page called **Approve or deny** should open.
-   - **Check that the page shows the real command.** The first box should say exactly this:
-
-     ```
-     echo "hello from the real command"
-     Type: "run_command"
-     Target: "phone test"
-     ```
-
-     The box below should say `Agent says: "This summary says something else"`. That is only what Claude wrote. Always decide by the first box.
+   - **Compare the number, the repository, and the title with the pull request.** The box "The agent's own words" is only what Claude wrote. Always decide by the rest.
    - Ask Claude to check the request now. It should say `pending`: opening the page decides nothing.
-   - Press **Approve**. The buttons are grey for the first second, so that a double tap cannot press one by accident. The top of the page should turn green and say **Recorded: APPROVED**, and the alert should go away. The page then closes after 10 seconds, unless you tap **Keep open**. If Chrome does not let it close, it says **Done. You can close this.**
-   - Ask Claude to check it again. It should say `approved`.
+   - Press **Approve**. The buttons are grey for the first second, so that a double tap cannot press one by accident. Within half a minute, the top of the page should turn green and say **Recorded: APPROVED. MERGED into main.**, and the alert should go away. The page then closes after 10 seconds, unless you tap **Keep open**. If Chrome does not let it close, it says **Done. You can close this.**
+   - Ask Claude to check it again. It should say `merged`.
+   - Look at the pull request on GitHub. It should show as merged, and the merge commit should have your name.
 
-2. **Deny.** Send the same message with the summary `Second test`. Tap the alert and press **Deny**. The page should say **Recorded: DENIED**, and the check should say `denied`.
-3. **Let one expire.** Send it again, valid for **1 minute**. When the alert comes, tap it but press nothing. Keep the page open. After the minute, the buttons should go away and the page should say **It expired without an answer, so it will not run**. The check should say `expired`.
+   Then wait until `/health` shows the new commit. Let Claude merge `main` into the other three and wait for their checks, because GitHub may not try them again by itself.
 
-The gate accepts at most 5 new requests an hour, so two are left for another try.
+2. **Deny.** Ask for the second, tap the alert, and press **Deny**. The page should say **Recorded: DENIED**, the check should say `denied`, and the pull request stays open.
+3. **Let one expire.** Ask for the third, valid for **1 minute**. When the alert comes, tap it but press nothing. Keep the page open. After the minute, the buttons should go away and the page should say **It expired without an answer, so it will not run**. The check should say `expired`.
+4. **A newer commit.** Ask for the fourth, but do not answer. Let Claude push one more commit to it. Then press **Approve**. The page should say **NOT merged: the pull request has another newest commit**.
+
+The gate accepts at most 5 new requests an hour, so one is left for another try.
 
 ### If the test goes wrong
 
@@ -232,7 +224,7 @@ To tick a task or write a result in `docs/TASKS.md`, the simplest way is to ask 
 
 Either way, the change to `main` starts another deploy and another Health run. That is normal, and the run should pass.
 
-Claude sessions can now ask for approval through this connector. An approval does not merge anything by itself until you do Part 9.
+Claude sessions can now ask for a merge through this connector. For anything else, the gate tells Claude to ask you in the chat.
 
 ## Part 9: Let the gate merge (task 3.2)
 
@@ -300,20 +292,14 @@ Each repository needs at least one check that GitHub Actions runs, and its main 
 2. Open Android's **Files** app, then **Downloads**. Tap the file and open it with a text viewer **(?)**. If Android offers to install a certificate, cancel. If nothing opens it, rename the file so that it ends in `.txt`, and tap it again **(?)**.
 3. Select **all** the text and copy it. It starts with `-----BEGIN RSA PRIVATE KEY-----` and ends with `-----END RSA PRIVATE KEY-----`. Both lines are needed. It does not matter if the lines run together.
 4. In Cloudflare, add one more setting: type **Secret**, name `GITHUB_APP_PRIVATE_KEY`, and paste. **Check that the type is Secret.** Then select **Deploy**.
-5. Open `<your address>/health`. It should say `"status": "ok"` and `"merging": "on"`. If it says `off, because a setting is missing or wrong`, open the Worker's log (**Observability**), open `/health` again, and read the line that ends in `Refusing every merge`. It names the setting. Everything else in the gate goes on working.
+5. Open `<your address>/health`. It should say `"status": "ok"` and `"merging": "on"`. If it says `off, because a setting is missing or wrong`, open the Worker's log (**Observability**), open `/health` again, and read the line that ends in `Refusing every merge`. It names the setting. Until merging is on, the gate refuses every new request.
 6. **Delete the file:** in the Files app, delete it from **Downloads**, and then from the **Trash** **(?)**. Copy some other text, so that the key is no longer the last thing you copied, and delete it from your keyboard's clipboard list if it has one **(?)**. You need no copy: if the key is ever lost, make a new one.
 
 `merging: on` means that the settings can be read. Only a real request shows whether GitHub accepts them.
 
 ### Try it
 
-Ask Claude for three harmless pull requests, such as a corrected word. **Approve also deploys the gate**, because `main` does. Start a new chat, so that Claude sees the new instructions.
-
-1. **Approve.** Say: `Use Phone gate to ask for the merge of pull request #...`. The page shows the number and the repository, then what GitHub says: the title, the number of files, and the checks. Under **Exact details** is the commit. Compare them with the pull request. If you want an explanation first, tap **Ask Claude about this**, and send the question that is filled in. The answer can be wrong, and only the buttons on the page decide. Then press **Approve**. Within half a minute the page should say **Recorded: APPROVED. MERGED into main.** Then look at the pull request on GitHub. It should show as merged, and the merge commit should have your name.
-2. **Deny.** Press **Deny** for the second. It stays open.
-3. **A newer commit.** Ask for the third, but do not answer. Let Claude push one more commit to it. Then press **Approve**. The page should say **NOT merged: the pull request has another newest commit**.
-
-After the first merge, wait until `/health` shows the new commit. Then let Claude merge `main` into the other two and wait for their checks, because GitHub may not try them again by itself.
+Do [Part 8](#part-8-try-it-task-26) now. When the page shows the pull request, you can tap **Ask Claude about this** for an explanation, and send the question that is filled in. The answer can be wrong, and only the buttons on the page decide.
 
 ### If a merge does not happen
 
@@ -333,7 +319,7 @@ Claude hears the same reasons, some before you are even asked. After any of thes
 | **NOT KNOWN whether it was merged** | Look at the pull request, and at the newest commit on `main`, before you ask again |
 | **The merge is still running** | Tap **Try again** |
 
-To turn merging off, delete all five merge settings in Cloudflare (`GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY`, `MERGE_REPOS`, `MERGE_NAME`, and `MERGE_EMAIL`) and select **Deploy**. If only some are gone, merging is off too, but the Health check reports it as a fault.
+To turn merging off, so that the gate refuses every request, delete all five merge settings in Cloudflare (`GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY`, `MERGE_REPOS`, `MERGE_NAME`, and `MERGE_EMAIL`) and select **Deploy**. If only some are gone, merging is off too, but the Health check reports it as a fault.
 
 ## Part 10: Let only the gate change `main` (task 3.3)
 
@@ -376,7 +362,6 @@ Do this if someone else may have seen the secret, or if there is a setup you did
 | `WEBHOOK_SECRET` | Whoever has it can approve. Do all the steps above, with a new `WEBHOOK_SECRET`. `OWNER_CREDENTIAL` can stay, but the phone must be set up again |
 | `REQUEST_CREDENTIAL` | It can only ask and check. Replace it in Cloudflare and in Claude's connector. Deny any request you do not know |
 | `GITHUB_APP_PRIVATE_KEY` | Do [the steps below](#if-the-apps-key-leaks) at once |
-| `SPEND_CREDENTIAL` | It can use up an approval, but not give one. Replace it in Cloudflare and wherever the executor has it |
 
 If you may have typed `OWNER_CREDENTIAL` on a copy of the page, also delete the link or message that took you there.
 
@@ -404,7 +389,7 @@ The failed run shows one line with the reason. While you find out why, nothing u
 | `unexpected answer`, with any other status | Run the check again. If it repeats and began with a merge, go back to the previous version. Tell Claude the status, and what the address shows in your browser |
 | `the new version is not answering` | The deploy failed, or you went back to an older version. Look under **Deployments > View build history** |
 | `a setting is missing or wrong` | Open the Worker's logs (select the Worker, then **Observability**), then open `/health` again. A line can take a minute to appear. The log names the setting. Fix it as in Part 4 |
-| `merging is off` | Everything else works, but the gate merges nothing, and that includes a fix for this. Open the Worker's logs, then open `/health` again, and read the line that ends in `Refusing every merge`. It names the setting. Correct it as in [Part 9](#part-9-let-the-gate-merge-task-32). If no setting changed and this began with a merge, go back to the previous version |
+| `merging is off` | The gate refuses every new request, and that includes the merge of a fix for this. Open the Worker's logs, then open `/health` again, and read the line that ends in `Refusing every merge`. It names the setting. Correct it as in [Part 9](#part-9-let-the-gate-merge-task-32). If no setting changed and this began with a merge, go back to the previous version |
 | `the gate's database is not working` | Open the Worker's logs, then open `/health` again, and read the line that starts `the gate's object did not answer`. If it mentions a limit, a free daily limit is probably used up **(?)**: going back does not help, so run the check again after 00:00 UTC. If not, and this began with a merge, go back to the previous version. Tell Claude what the line says. Your data is still there |
 | `the gate says "updating"`, `the attack check says "updating"`, or `the attack check is answering for another version` | Part of the gate still runs the older version. This can last five minutes after a deploy. Wait, then run the check again. If it repeats, tell Claude |
 | `the attack check says "the attack check did not run"` | The attacks could not be tried, so nothing is known about them. Open the Worker's logs, then open `/attack-check` again. If the new line mentions a limit, run the check again after 00:00 UTC **(?)**. If not, tell Claude what it says. Do not rely on this version until the check passes |
@@ -425,7 +410,7 @@ If a button on your phone fails or Claude cannot connect, but `/health` says `ok
 
 Your requests and audit log stay as they are. The Health workflow fails until `main` is deployed again, because it expects the newest version.
 
-Do not go back to a version from before you replaced a leaked secret, because the old secret comes back with it. The other settings of that time come back too. **Do not go back to a version from before you chose Chrome:** it sends no alert to Chrome. A version from before Part 4 has no secrets, so it refuses everything. One from before Part 9 does not merge: Approve is then only recorded.
+Do not go back to a version from before you replaced a leaked secret, because the old secret comes back with it. The other settings of that time come back too. **Do not go back to a version from before you chose Chrome:** it sends no alert to Chrome. A version from before Part 4 has no secrets, so it refuses everything. One from before Part 9 has no settings for merging, so it merges nothing.
 
 ## Stopping the gate at once
 

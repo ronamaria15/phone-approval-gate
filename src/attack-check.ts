@@ -10,6 +10,8 @@ import { PhoneSetups } from "./phone-setups.js";
 const OWNER = "attack-check";
 const HOUR_MS = 60 * 60_000;
 const action = { type: "attack_check", target: "a test object", params: {}, summary: "Not a real request" };
+// A request can be spent only as a merge, so this is what GitHub would have said.
+const facts = { title: "made up", files: 1, checks: ["made up"] };
 
 interface Target {
   db: GateDatabase;
@@ -26,6 +28,7 @@ interface Attack {
   refusal: RegExp; // the error that proves the right rule stopped it
 }
 
+// The way that the gate itself spends an approval, right before it merges.
 function spend({ store }: Target, id: string, hash: string): void {
   const outcome = store.consume(id, hash);
   if (outcome.result === "refused") throw new Error(outcome.reason);
@@ -100,8 +103,8 @@ function stored(db: GateDatabase, lastEvent: number): string {
 // Needs a database that nothing else uses.
 export function runAttacks(db: GateDatabase): { name: string; refused: boolean }[] {
   const store = new ApprovalStore(db);
-  const used = store.createWithKey(action, HOUR_MS, "attack-check").request;
-  const [approved, denied, waiting] = [1, 2, 3].map(() => store.create(action, HOUR_MS));
+  const used = store.createWithKey(action, HOUR_MS, "attack-check", facts).request;
+  const [approved, denied, waiting] = [1, 2, 3].map(() => store.create(action, HOUR_MS, facts));
   for (const { id } of [used, approved]) store.decide(id, "approved", OWNER);
   store.decide(denied.id, "denied", OWNER);
   store.consume(used.id, used.hash);
