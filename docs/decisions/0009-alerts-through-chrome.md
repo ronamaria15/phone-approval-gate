@@ -1,6 +1,6 @@
 # 0009: Alert the phone through Chrome, and approve on the gate's own page
 
-- **Status:** Accepted. The trial's alert arrived on 2026-12-26 (task 2.5c). Setting up a phone is built (ADR 0011), and so are real alerts and the page (ADR 0012). The owner still has to try them (task 2.6). ADR 0017 removes ntfy, and with it the choice in points 12 and 13.
+- **Status:** Accepted. The trial's alert arrived on 2026-12-26 (task 2.5c). Setting up a phone is built (ADR 0011), and so are real alerts and the page (ADR 0012). The owner still has to try them (task 2.6). ADR 0017 removes ntfy, and with it the choice in points 12 and 13. ADR 0019 replaces the wait of 24 hours after a leak.
 - **Date:** 2026-12-26
 
 ## Context
@@ -58,7 +58,7 @@ Most serious first.
 
 ### If the secret leaks
 
-All of this works from a phone:
+All of this works from a phone. These were the steps on 2026-12-26. Follow [SETUP.md](../SETUP.md#if-owner_credential-leaks) instead: it looks at `main` before any new secret is added, and ADR 0019 replaces the wait in step 3.
 
 1. Stop the gate (SETUP.md).
 2. Change `OWNER_CREDENTIAL` and `WEBHOOK_SECRET`.
