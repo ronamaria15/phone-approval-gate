@@ -4,7 +4,8 @@ import { ATTACKS } from "./attack-check.js";
 import { httpsOrigin } from "./config.js";
 import { withTimeLimit } from "./time-limit.js";
 
-const Health = z.object({ status: z.string(), commit: z.string() });
+// "merging" is not there if the owner never set it up. That is healthy.
+const Health = z.object({ status: z.string(), commit: z.string(), merging: z.string().optional() });
 const Attacks = z.union([
   z.object({ commit: z.string(), attacks: z.record(z.string(), z.string()) }),
   z.object({ result: z.string() }), // it did not run
@@ -66,6 +67,10 @@ export async function checkHealth(opts: {
     if (answer.commit !== commit) return { ok: false, message: "the attack check is answering for another version", again: true };
     const open = ATTACKS.filter(({ name }) => answer.attacks[name] !== "refused").map(({ name }) => name);
     if (open.length > 0) return { ok: false, message: `do not trust this gate. These database attacks were not refused: ${open.join(", ")}` };
+    // After the attacks, because those matter more. Waiting does not mend a setting.
+    if (health.merging !== undefined && health.merging !== "on") {
+      return { ok: false, message: `merging is off, so the gate cannot merge. It says ${JSON.stringify(health.merging)}. The Worker's log in Cloudflare names the setting` };
+    }
     return { ok: true, message: `healthy: ${commit} is answering, and it refused all ${ATTACKS.length} database attacks` };
   };
 

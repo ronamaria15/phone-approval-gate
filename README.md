@@ -223,7 +223,7 @@ Add a custom connector with the address `https://<your worker>/mcp` and a reques
 
 - Cloudflare runs `npm run deploy` when `main` changes. It runs all the tests first, and uploads nothing if one fails. Do not run it yourself.
 - `wrangler.jsonc` holds the deploy settings. The tests read the same file.
-- After each merge, the **Health** workflow waits for the new version and checks it. If anything is wrong, it opens an issue assigned to the owner. It needs the repository variable `GATE_URL`.
+- After each merge, the **Health** workflow waits for the new version and checks it. If anything is wrong, or merging was set up but is off, it opens an issue assigned to the owner. It needs the repository variable `GATE_URL`.
 
 ### Known limitation
 
