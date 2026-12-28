@@ -52,8 +52,11 @@ Work from top to bottom, one task per PR. **Owner** marks steps only the owner c
 - [x] **3.1 Merge a pull request when the owner approves it.** Follow ADR 0013. The gate's own GitHub App merges, right after the owner taps Approve.
   - Done when, against a stand-in for GitHub: one approval merges exactly that repository, pull request, and commit, once, and the page says so. Deny, timeout, a newer commit, a changed target branch, a failed or missing check, a draft, a repository that is not on the list, and an unreachable GitHub or gate all leave it unmerged. A lost answer never merges twice. A private key whose lines were joined still works. Without the App's settings, the gate works as before. The merge commit has the owner's email as author and committer, exactly the approved commit and the newest `main` as parents, and passes the unchanged `commit-email` check. SETUP.md has the owner's steps, from a phone, and says that a private repository on the free plan does not stop a merge around the gate.
   - Needs: 2.6
-- [ ] **3.2 Owner: create the GitHub App**, add its settings in Cloudflare, as in Part 9 of [SETUP.md](SETUP.md), and try it on harmless PRs: approve one, deny one, and push a new commit before answering a third.
+- [x] **3.2 Owner: create the GitHub App**, add its settings in Cloudflare, as in Part 9 of [SETUP.md](SETUP.md), and try it on harmless PRs: approve one, deny one, and push a new commit before answering a third.
   - Needs: 3.1
+- [x] **3.2a Say what to do when `main` has moved.** Found while trying 3.2: after one merge, GitHub can keep showing the other pull requests with a trial merge on the older `main`, so the gate refused them without saying how to go on.
+  - Done when: such a pull request is still refused, before the owner is asked and after Approve, and the reason says to merge `main` into the branch, wait for the checks, and ask again. SETUP.md lists the reason.
+  - Needs: 3.2
 - [ ] **3.3 Owner: make GitHub enforce it.** Make the repository public or choose GitHub Pro, then add the rule on `main` from ADR 0013. This also covers task 1.2. Afterwards Claude tests that its own access cannot merge.
   - Needs: 3.2
 

@@ -369,6 +369,7 @@ Claude hears the same reasons, some before you are even asked. After any of thes
 | `main changed in the meantime, or GitHub did not allow this merge` | Ask again. If it repeats, and the pull request changes files in `.github/workflows`, merge it by hand on GitHub: the App may not change those **(?)** |
 | `GitHub did not answer`, or `answered with status` | Wait and ask again. If it repeats, tell Claude the number |
 | `GitHub has not finished checking for conflicts` | Ask again in a minute |
+| `main has moved since GitHub last tried this merge` | Something else was merged first. Tell Claude to merge `main` into the branch, wait for the checks, and ask again |
 | **NOT KNOWN whether it was merged** | Look at the pull request, and at the newest commit on `main`, before you ask again |
 | **The merge is still running** | Tap **Try again** |
 

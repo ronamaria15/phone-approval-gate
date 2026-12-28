@@ -130,6 +130,13 @@ const problems: [string, RegExp, (github: GitHub, commit: string) => void][] = [
   ["a trial merge that is never ready", /has not finished checking/, (github) => {
     github.before = ({ path }) => { if (path.includes("/pulls/")) github.pulls.get(1)!.trial = undefined; };
   }],
+  // The real GitHub kept showing the old trial for more than a minute after another merge.
+  ["a trial merge that stays on an older main", /main has moved since GitHub last tried this merge\. Merge main into the branch, wait for the checks/, (github, commit) => {
+    const pull = github.pulls.get(1)!, old = github.main();
+    pull.trial = { main: old, head: commit, id: github.git(["commit-tree", `${commit}^{tree}`, "-p", old, "-p", commit, "-m", "trial"]) };
+    github.push("main");
+    github.before = ({ path }) => { if (path.includes("/pulls/")) pull.stale = true; };
+  }],
 ];
 
 // One gate for all of them, with a new GitHub each time.
