@@ -349,7 +349,7 @@ Each repository needs at least one check that GitHub Actions runs, and its main 
 
 Ask Claude for three harmless pull requests, such as a corrected word. **Approve also deploys the gate**, because `main` does. Start a new chat, so that Claude sees the new instructions.
 
-1. **Approve.** Say: `Use Phone gate to ask for the merge of pull request #...`. The page shows the repository, the number, the commit, and under them what GitHub says: the title, the number of files, and the checks. Compare them with the pull request. Then press **Approve**. Within half a minute the page should say **Recorded: APPROVED. MERGED into main.** Then look at the pull request on GitHub. It should show as merged **(?)**, and the merge commit should have your name.
+1. **Approve.** Say: `Use Phone gate to ask for the merge of pull request #...`. The page shows the repository, the number, the commit, and under them what GitHub says: the title, the number of files, and the checks. Compare them with the pull request. Then press **Approve**. Within half a minute the page should say **Recorded: APPROVED. MERGED into main.** Then look at the pull request on GitHub. It should show as merged, and the merge commit should have your name.
 2. **Deny.** Press **Deny** for the second. It stays open.
 3. **A newer commit.** Ask for the third, but do not answer. Let Claude push one more commit to it. Then press **Approve**. The page should say **NOT merged: the pull request has another newest commit**.
 
@@ -477,22 +477,19 @@ This deletes no data. Before you start it again after a leak, make new secrets. 
 
 ## What we could not confirm
 
-- That all of this can be done on a phone. Nobody has tried.
+The owner did all the parts for Chrome and for merging from an Android phone, by 2026-12-28. These points are still open:
+
 - The field names and order in Cloudflare's **Create application** form, and whether it lets you turn preview builds off before the first build.
 - That **Settings > Domains & Routes** shows the address in a form you can copy.
 - That Cloudflare answers with status 429 when the daily request limit is used up. It documents error 1027 for this, but not the status.
 - What the log says when the database reaches a daily limit. Cloudflare says only that calls may fail with an error, and that the limits start again at 00:00 UTC.
 - Whether the smaller key in Part 5 is enough.
-- That the tests pass on Cloudflare's build machine. They pass on ours.
-- That the live database refuses the attacks. Part 5 finds out.
 - That GitHub's phone app sends a push for an issue opened by a workflow. Part 3 finds out.
-- That Cloudflare lets through Claude's connector.
-- That a real tap on the alert opens the page on your phone. We tried the alert and the page in Chromium on a computer, but not a real tap. Part 8 finds out.
 - That alerts through Chrome arrive on mobile data or with battery saver on. One test alert arrived on the owner's phone on 2026-12-26, but these two were not tried.
 - The names in Chrome's menu for installing the page ([Chrome's developer blog](https://developer.chrome.com/blog/how_chrome_helps_users_install_the_apps_they_value) says **More > Add to Home screen > Install app**, checked 2026-12-26 through a search summary only), and for allowing a page's notifications again. Also, whether the installed page has that menu. We found no official page that says so, or that names the way through the icon (searched 2026-12-26).
 - The names of Android's notification settings. They differ between phones.
 - Which connector form Claude shows you.
-- Everything in Part 9 with the real GitHub. The merge was tried only against a stand-in for GitHub, with a real git repository behind it. In particular: that GitHub marks the pull request as merged by itself, that it refuses changes to workflows, and that your email privacy settings on GitHub do not get in the way.
+- That GitHub refuses the gate's merge if it changes workflows, and that your email privacy settings on GitHub do not get in the way. Other merges worked with the real GitHub on 2026-12-27 and 2026-12-28, and it marked them as merged by itself.
 - How a phone opens, copies, and deletes a `.pem` file. We found no official page for it (searched 2026-12-27).
 - How a phone shows GitHub's pages. GitHub's documentation describes a computer.
 - Whether deleting a key also ends the access tokens made with it. The steps after a leak assume that it does not.
