@@ -333,7 +333,7 @@ Claude hears the same reasons, some before you are even asked. After any of thes
 | **NOT KNOWN whether it was merged** | Look at the pull request, and at the newest commit on `main`, before you ask again |
 | **The merge is still running** | Tap **Try again** |
 
-To turn merging off, delete `GITHUB_APP_PRIVATE_KEY` in Cloudflare and select **Deploy**.
+To turn merging off, delete all five merge settings in Cloudflare (`GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY`, `MERGE_REPOS`, `MERGE_NAME`, and `MERGE_EMAIL`) and select **Deploy**. If only some are gone, merging is off too, but the Health check reports it as a fault.
 
 ## Part 10: Let only the gate change `main` (task 3.3)
 
