@@ -269,3 +269,7 @@ Approval server  ----push---->  Chrome or ntfy  ----->  Phone (Approve / Deny)
    v
 Executor (checks approval hash before acting)
 ```
+
+## License
+
+[MIT](LICENSE). You may use, change, and share this, if you keep the copyright notice.

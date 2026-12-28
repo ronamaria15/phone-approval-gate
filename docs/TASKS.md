@@ -61,6 +61,25 @@ Work from top to bottom, one task per PR. **Owner** marks steps only the owner c
   - Tested 2026-12-28 from a Claude cloud session: GitHub's rule refused a merge through the API and a push to `main`. Saving the rule, and moving `main` through the API, were refused by the session's own proxy, not by GitHub: the access itself reports admin rights.
   - Needs: 3.2
 
+## Milestone 4: Only what is used
+
+Decided by the owner on 2026-12-28: remove what the live gate does not use, so that the code is simpler and the README says exactly what it can do. For every task: the approval rules, the audit log, the existing data, and the phone's registration stay as they are, no shipped migration changes, and the owner deletes no setting in Cloudflare before task 4.5. A test that covers a rule may go only if the rule goes, or if the same case is tested against the Worker.
+
+- [ ] **4.1 Remove ntfy.** Chrome is the only way that alerts go.
+  - Done when: no code sends to ntfy or accepts a decision that names no phone setup, and a test shows that such a decision is refused even with a valid signature. `ALERTS` and the `NTFY_` settings are not read, so the gate works the same with or without them. `OWNER_CREDENTIAL` is required, and without it the gate refuses everything. SETUP.md has no ntfy steps. An ADR records the decision and what changes when going back to an older version.
+  - Needs: 3.3
+- [ ] **4.2 Remove the local server and its database file.** The Worker is the only gate.
+  - Done when: `src/server.ts`, the local webhook server, the SQLite file adapter, and the executor's local mode are gone. Each rule that was tested only there is tested against the Durable Object, including upgrades from every earlier schema version that the live database had. The rule about stdout in `CLAUDE.md` goes with the server.
+  - Needs: 4.1
+- [ ] **4.3 Remove the command runner.** Merging is the only action that the gate does. For anything else, an approval is an answer that the agent must respect, and the documents say so plainly.
+  - Done when: `/spend`, `SPEND_CREDENTIAL`, and the executor are gone, and the gate works with or without that setting. An approval for a merge is still spent once. A caller with the old credential is refused at every address.
+  - Needs: 4.2
+- [ ] **4.4 Make the documents say only what the gate does.** Also remove `OWNER_ID` and `OWNER_NAME`.
+  - Done when: the README describes only what works today, with every setting that is read and no other. The list of future ideas is gone, except for "Later" below. SETUP.md takes a new person from nothing to a working gate, without steps for older versions.
+  - Needs: 4.3
+- [ ] **4.5 Owner: delete the settings that are not used,** from the list that 4.4 leaves in the PR, and check `/health` afterwards.
+  - Needs: 4.4
+
 ## Later
 
 Not ready to start. Each needs its own design first; see the phases in `README.md`.
