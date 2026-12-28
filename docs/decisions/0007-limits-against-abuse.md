@@ -1,6 +1,6 @@
 # 0007: Limits that never lock out the owner
 
-- **Status:** Accepted
+- **Status:** Accepted. ADR 0018 removes the local server (point 6). ADR 0019 removes `/spend`, so its limits are gone too.
 - **Date:** 2026-12-26
 
 ## Context

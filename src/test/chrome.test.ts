@@ -1,17 +1,19 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { createECDH } from "node:crypto";
-import { describeAction, describeSummary } from "../command.js";
+import { describeAction, describeSummary } from "../describe.js";
 import { describeMerge } from "../merge.js";
 import { encryptPush } from "../push.js";
 import { signDecision, signView, verifyDecision } from "../sign.js";
-import { action, oldLink, oldSignature, phoneOf, start } from "./phone.js";
+import { MERGE } from "./fake-github.js";
+import { action, MERGED, oldLink, oldSignature, phoneOf, start } from "./phone.js";
 import { CONFIG, SECRET } from "./simulator.js";
 
 // Real alerts through Chrome, and the page that answers them (ADR 0009, points
 // 1 to 4 and 9 to 13, and ADR 0012).
 const REJECTED = "SELECT detail_json FROM events WHERE event = 'rejected' ORDER BY seq";
 const NOTIFIED = "SELECT detail_json FROM events WHERE event = 'notified' ORDER BY seq";
+const PULL = (number: number) => `Owner-1/My.repo#${number}`;
 // Settings from before ADR 0017, which the owner's gate may still have.
 const OLD_SETTINGS = { ALERTS: "ntfy", NTFY_TOPIC: "t".repeat(32), NTFY_TOKEN: "k".repeat(32), NTFY_SERVER: "https://ntfy.example" };
 
@@ -76,7 +78,7 @@ test("the largest alert fits in the 4096 bytes that a push service takes", async
   const { setUp, ask, pushes } = start(t);
   await setUp();
   // Each fills what the gate accepts. The action itself is never in the alert.
-  for (const what of [{ target: "t".repeat(900), summary: "s".repeat(200) }, { params: { note: "\u202e".repeat(150) }, summary: "\u202e".repeat(200) }]) {
+  for (const what of [{ summary: "s".repeat(200) }, { summary: "\u202e".repeat(200) }]) {
     assert.equal((await ask(what, 24 * 60)).notification_sent, true);
   }
   assert.equal(pushes[0].body.length, pushes[1].body.length);
@@ -86,7 +88,7 @@ test("the largest alert fits in the 4096 bytes that a push service takes", async
 test("a failed alert is reported in fixed words, and goes nowhere else", { timeout: 30_000 }, async (t) => {
   let answer = async (): Promise<Response> => new Response("private-address", { status: 410 });
   // Even with ntfy's settings still there.
-  const { setUp, ask, pushes, logs, sql } = start(t, { bindings: { ...CONFIG, ...OLD_SETTINGS }, answer: () => answer() });
+  const { setUp, ask, pushes, logs, sql } = start(t, { bindings: { ...CONFIG, ...MERGE, ...OLD_SETTINGS }, answer: () => answer() });
   const failures: [string, string | undefined][] = [];
   const failed = async (words: string, setup?: string) => {
     const { request_id, notification_sent, notification_error } = await ask();
@@ -112,15 +114,15 @@ test("only a valid view signature gets the text, and viewing decides nothing", a
   const { setUp, ask, read, view, decide, send, sql, pushes } = start(t);
   await setUp();
   await ask();
-  await ask({ target: "another" });
+  await ask({ target: PULL(2) });
   const [data, other] = pushes.map(read);
   for (let i = 0; i < 2; i++) {
     const { status, text, headers } = await view(data);
     assert.equal(status, 200);
-    // Exactly what the executor would run, and no signature.
-    const { now, ...shown } = JSON.parse(text);
+    // Exactly what would be merged, and no signature.
+    const { now, pull, ...shown } = JSON.parse(text);
     assert.ok(Math.abs(now - Date.now()) < 60_000); // so that the page needs no right clock
-    assert.deepEqual(shown, { status: "pending", action: describeAction(action), summary: describeSummary(action), expires: data.expires });
+    assert.deepEqual(shown, { status: "pending", action: `${describeAction(action)}\n${pull.facts.split("\n").slice(1).join("\n")}`, summary: describeSummary(action), expires: data.expires });
     assert.equal(headers.get("cache-control"), "no-store");
   }
   assert.deepEqual(await sql("SELECT DISTINCT status FROM requests"), [{ status: "pending" }]);
@@ -159,7 +161,7 @@ test("Approve and Deny each work once, before expiry, and every other try is ref
   assert.equal((await decide(yes, "approved", { sig: yes.denied })).status, 403); // Deny turned into Approve
   assert.equal((await decide(yes, "approved", { sig: no.approved })).status, 403); // from another request
   assert.equal((await decide(yes, "approved", { expires: yes.expires + 1 })).status, 403);
-  assert.deepEqual(await decide(yes, "approved").then(({ status, text }) => [status, text]), [200, "recorded: approved"]);
+  assert.deepEqual(await decide(yes, "approved").then(({ status, text }) => [status, text]), [200, MERGED]);
   assert.deepEqual(await decide(no, "denied").then(({ status, text }) => [status, text]), [200, "recorded: denied"]);
   for (const decision of ["approved", "denied"] as const) {
     assert.equal((await decide(yes, decision)).text, "already approved");
@@ -214,7 +216,7 @@ test("no other site can press a button, and a signature in an address does not c
 test("a decision that names no phone setup is refused, even with a valid signature", async (t) => {
   // The buttons of ntfy sent such decisions, and one can still be on a phone.
   for (const settings of [{}, OLD_SETTINGS]) {
-    const { setUp, create, send, signed, call, sql } = start(t, { bindings: { ...CONFIG, ...settings } });
+    const { setUp, create, send, signed, call, sql } = start(t, { bindings: { ...CONFIG, ...MERGE, ...settings } });
     // Alerted through ntfy, and still waiting when the new version starts.
     const request = await create();
     await sql(`INSERT INTO events (request_id, event, detail_json, at) VALUES ('${request.id}', 'notified', '{"ok":true}', 1)`);
@@ -247,13 +249,13 @@ test("the old settings for alerts change nothing, whatever they say", async (t) 
     { ALERTS: "", NTFY_TOPIC: "", NTFY_TOKEN: "", NTFY_SERVER: "" },
     { ALERTS: "Chrom", NTFY_TOPIC: SECRET, NTFY_TOKEN: CONFIG.OWNER_CREDENTIAL, NTFY_SERVER: "not an address" }, // even the same as a secret
   ] as Record<string, string>[]) {
-    const { setUp, ask, read, decide, pushes, logs, send, sql } = start(t, { bindings: { ...CONFIG, ...settings } });
+    const { setUp, ask, read, decide, pushes, logs, send, sql } = start(t, { bindings: { ...CONFIG, ...MERGE, ...settings } });
     const health = await send("/health", {}, undefined, "GET");
     assert.deepEqual([health.status, JSON.parse(health.text).status], [200, "ok"], JSON.stringify(settings));
     await setUp();
     assert.equal((await ask()).notification_sent, true);
     assert.deepEqual(pushes.map(({ url }) => new URL(url).host), ["fcm.googleapis.com"]);
-    assert.equal((await decide(read(), "approved")).text, "recorded: approved");
+    assert.equal((await decide(read(), "approved")).text, MERGED);
     assert.deepEqual(await sql("SELECT status FROM requests"), [{ status: "approved" }]);
     assert.doesNotMatch(logs.join(), /NTFY|ALERTS/);
   }
@@ -261,83 +263,48 @@ test("the old settings for alerts change nothing, whatever they say", async (t) 
 
 // What the owner decides by: the text that /approve/show gives to the page.
 
-test("the phone shows the real command first, or the exact params, and labels the agent's own words", async (t) => {
+test("the phone shows the exact params, and labels the agent's own words", async (t) => {
   const { setUp, ask, read, view } = start(t);
   await setUp();
-  const shown = async (what: Parameters<typeof ask>[0]) => {
-    await ask(what);
-    const { action, summary } = JSON.parse((await view(read())).text);
-    return [...action.split("\n"), summary];
-  };
-  assert.deepEqual(await shown({ type: "harmless", target: "local", params: { command: "rm", args: ["-rf", "my files"] }, summary: "Just listing\nCommand: ls" }), [
-    'rm -rf "my files"', 'Type: "harmless"', 'Target: "local"', 'Agent says: "Just listing\\nCommand: ls"',
-  ]);
-  // The attack: the summary names one commit, and the params another.
-  assert.deepEqual(await shown({ type: "merge_pr", target: "o/r#1", params: { sha: "evil", note: "a\nb\u202e" }, summary: "merge reviewed commit good" }), [
-    'Type: "merge_pr"', 'Target: "o/r#1"', 'Params: {"note":"a\\nb\\u202e","sha":"evil"}', 'Agent says: "merge reviewed commit good"',
-  ]);
-  // Hidden and look-alike characters in a command.
-  assert.equal((await shown({ params: { command: "echo", args: ["a\nb", "x\u202ey", ""] } }))[0], 'echo "a\\nb" "x\\u202ey" ""');
+  // The attack: the summary names another pull request and commit, and adds lines.
+  await ask({ summary: "merge reviewed commit good\nTarget: \"o/r#2\"\u202e" });
+  const { action: shown, summary } = JSON.parse((await view(read())).text);
+  assert.deepEqual(shown.split("\n").slice(0, 3), ['Type: "merge_pr"', `Target: "${action.target}"`, `Params: {"commit":"${action.params.commit}"}`]);
+  assert.equal(summary, 'Agent says: "merge reviewed commit good\\nTarget: \\"o/r#2\\"\\u202e"');
 });
 
-// These need more requests than the limit on new ones allows (ADR 0007).
-const nextDay = (sql: (query: string) => Promise<unknown>) => sql("UPDATE requests SET created_at = created_at - 90000000");
-
-test("every field the executor receives can be read back exactly from the phone, for both kinds of action", { timeout: 60_000 }, async (t) => {
-  const { setUp, ask, read, view, sql } = start(t);
+// An older version took any type, target, and params, and the owner can still
+// open such a request.
+test("every field of an old request can be read back exactly from the phone, commands too", { timeout: 60_000 }, async (t) => {
+  const { setUp, old, alertFor, view } = start(t);
   await setUp();
   // Each one is lost or misread if shown as it is: hidden and reversing
   // characters, repeated spaces, a fake line, a fake escape, a look-alike.
   const tricky = ["\u202e", "\u200b", "a  b ", "x\nTarget: \"safe\"", "\\u202e", '"', "\u043e", "\x7f", "\u{1f600}", ""];
-  for (const params of [{ sha: "abc" }, { command: "echo", args: ["hi"] }]) {
-    for (const field of ["type", "target", "summary"] as const) {
-      for (const text of tricky) {
-        const asked = { type: "run", target: "o/r#1", summary: "s", params, [field]: text };
-        await nextDay(sql);
-        await ask(asked);
-        const answer = JSON.parse((await view(read())).text);
-        const message = `${answer.action}\n${answer.summary}`;
-        assert.match(message, /^[\x20-\x7e\n]*$/);
-        const shown = (label: string) => {
-          const lines = message.split("\n").filter((line) => line.startsWith(`${label}: `));
-          assert.equal(lines.length, 1, label);
-          return JSON.parse(lines[0].slice(label.length + 2));
-        };
-        assert.deepEqual({ type: shown("Type"), target: shown("Target"), summary: shown("Agent says"), params }, asked);
-      }
+  let id = 0;
+  for (const text of tricky) {
+    for (const change of [{ type: text }, { target: text }, { summary: text }, { params: { note: text } }, { params: { command: "rm", args: ["-rf", text] } }]) {
+      const asked = { type: "run", target: "o/r#1", summary: "s", params: { sha: "abc" }, ...change };
+      const answer = JSON.parse((await view(alertFor(await old(asked, `old-${id++}`)))).text);
+      const message = `${answer.action}\n${answer.summary}`;
+      assert.match(message, /^[\x20-\x7e\n]*$/);
+      const shown = (label: string) => {
+        const lines = message.split("\n").filter((line) => line.startsWith(`${label}: `));
+        assert.equal(lines.length, 1, label);
+        return JSON.parse(lines[0].slice(label.length + 2));
+      };
+      assert.deepEqual({ type: shown("Type"), target: shown("Target"), summary: shown("Agent says"), params: shown("Params") }, asked);
     }
   }
 });
 
-test("a long target or any other long field is shown whole or refused, never cut", { timeout: 60_000 }, async (t) => {
-  const { setUp, ask, call, read, view, sql } = start(t);
+test("the longest summary is shown whole, and a longer one is refused, never cut", async (t) => {
+  const { setUp, ask, call, read, view } = start(t);
   await setUp();
-  // The attack: padding that pushed the end of the target off the phone.
-  const target = `o/r#1${" (reviewed)".repeat(20)} EVIL`;
-  await ask({ target });
-  assert.ok(JSON.parse((await view(read())).text).action.includes(target));
-  assert.match(await call("request_approval", { ...action, target: "\u00e9".repeat(5000) }), /too long/);
-
-  // The longest text that fits in each field, and then one character more.
-  const command = (args: string[]) => ({ command: "echo", args });
   for (const char of ["x", '"', "\\", "\u202e"]) {
     const summary = char.repeat(200);
-    for (const make of [
-      (text: string) => ({ ...action, summary, type: text }),
-      (text: string) => ({ ...action, summary, target: text }),
-      (text: string) => ({ ...action, summary, params: { note: text } }),
-      (text: string) => ({ ...action, summary, target: text, params: command([]) }),
-      (text: string) => ({ ...action, summary, params: command([text]) }),
-    ]) {
-      let length = 1;
-      while (describeAction(make(char.repeat(length + 1))).length <= 1000) length++;
-      const longest = make(char.repeat(length));
-      await nextDay(sql);
-      await ask(longest);
-      const shown = JSON.parse((await view(read())).text);
-      assert.deepEqual([shown.action, shown.summary], [describeAction(longest), describeSummary(longest)]);
-      assert.match(await call("request_approval", make(char.repeat(length + 1))), /too long/);
-    }
+    await ask({ summary });
+    assert.equal(JSON.parse((await view(read())).text).summary, describeSummary({ ...action, summary }));
     assert.match(await call("request_approval", { ...action, summary: `${summary}${char}` }), /<=200 characters at summary/);
   }
 });
@@ -380,18 +347,18 @@ test("tapping the alert opens the page with the whole request, and the answer is
   const [{ title, body }] = phone.alerts();
   assert.equal(title, "Phone gate: a request is waiting");
   assert.equal(body, `You can answer until ${new Date(gate.read().expires).toLocaleString()}.`);
-  assert.doesNotMatch(title + body, /rm|files|server|listing/); // the page shows that, in full
+  assert.doesNotMatch(title + body, /My\.repo|aaa|merge/); // the page shows that, in full
 
   const page = await phone.tap(request_id);
   await page.until(/^Nothing is decided/);
-  assert.equal(page.text, 'rm -rf "my files"\nType: "run_command"\nTarget: "server"');
-  assert.deepEqual(page.find.summary.children.map((line: any) => line.textContent), ['Agent says: "Just listing"']);
+  assert.equal(page.text, describeAction(action));
+  assert.deepEqual(page.find.summary.children.map((line: any) => line.textContent), ['Agent says: "Please merge"']);
   assert.match(page.find.expires.textContent, /^Expires: .*\d/);
   assert.equal(phone.alerts().length, 1); // it stays until there is an answer
   assert.deepEqual(await gate.sql("SELECT status FROM requests"), [{ status: "pending" }]);
 
   await page.press("approved");
-  assert.equal(page.status, "Recorded: APPROVED.");
+  assert.equal(page.status, "Recorded: APPROVED. MERGED into main.");
   assert.equal(page.find.buttons.hidden, true);
   assert.equal(phone.alerts().length, 0);
   assert.deepEqual(await gate.sql("SELECT status FROM requests"), [{ status: "approved" }]);
@@ -419,7 +386,7 @@ test("with several requests, each one is shown alone, and a late answer is not l
   await gate.setUp();
   const phone = await phoneOf(gate);
   const asked = [];
-  for (const target of ["one", "two", "three"]) {
+  for (const target of [1, 2, 3].map(PULL)) {
     asked.push((await gate.ask({ target })).request_id);
     await phone.receive(gate.read());
   }
@@ -430,7 +397,7 @@ test("with several requests, each one is shown alone, and a late answer is not l
   assert.equal(await phone.tap(asked[0]), page); // the open page, not a second one
   assert.equal(page.focused, 1);
   await page.until(/^Nothing is decided/);
-  assert.match(page.text, /Target: "one"/);
+  assert.match(page.text, /My\.repo#1"/);
   assert.equal(page.find.others.children.length, 2);
 
   // The owner opens "two" while the answer to "one" is on its way.
@@ -440,21 +407,21 @@ test("with several requests, each one is shown alone, and a late answer is not l
   phone.network.answer = null;
   await phone.tap(asked[1]);
   await page.until(/^Nothing is decided/);
-  assert.match(page.text, /Target: "two"/);
+  assert.match(page.text, /My\.repo#2"/);
   // Tapping the alert of "one" now says why "two" stays.
   await phone.tap(asked[0]);
   await page.until(/was still being sent\. .* This page still shows another request\.$/);
-  assert.match(page.text, /Target: "two"/);
+  assert.match(page.text, /My\.repo#2"/);
   fail(new Error("offline"));
   await press;
   assert.match(page.find.earlier.children[0].textContent, /The gate did not answer, so it may not have your answer/);
   await page.press("denied"); // still answers "two"
   assert.equal(page.status, "Recorded: DENIED. It will not run.");
   assert.deepEqual((await gate.sql("SELECT target, status FROM requests ORDER BY rowid")).map(({ target, status }) => `${target} ${status}`),
-    ["one pending", "two denied", "three pending"]);
+    [`${PULL(1)} pending`, `${PULL(2)} denied`, `${PULL(3)} pending`]);
   assert.equal(page.find.others.children.length, 2);
   await page.find.others.children[0].onclick();
-  assert.match(page.text, /Target: "one"/);
+  assert.match(page.text, /My\.repo#1"/);
 });
 
 test("a press that fails is shown, and can be tried again", async (t) => {
@@ -486,7 +453,7 @@ test("a press that fails is shown, and can be tried again", async (t) => {
   await page.press("approved");
   phone.network.answer = null;
   await page.press("denied");
-  assert.equal(page.status, "This press changed nothing: already approved. Recorded: APPROVED.");
+  assert.equal(page.status, "This press changed nothing: already approved. Recorded: APPROVED. MERGED into main.");
   assert.equal(phone.alerts().length, 0);
 
   // If the gate refuses to show a request, there is nothing to press.
@@ -556,7 +523,7 @@ test("a double tap on another request's button cannot answer it", async (t) => {
   const gate = start(t);
   await gate.setUp();
   const phone = await phoneOf(gate);
-  for (const target of ["one", "two"]) {
+  for (const target of [1, 2].map(PULL)) {
     await gate.ask({ target });
     await phone.receive(gate.read());
   }
@@ -569,7 +536,7 @@ test("a double tap on another request's button cannot answer it", async (t) => {
   assert.equal(page.ready, false);
   await second;
   await page.find.approved.onclick();
-  assert.match(page.text, /Target: "two"/);
+  assert.match(page.text, /My\.repo#2"/);
   assert.ok(!phone.network.addresses.includes("/decide"));
   await page.press("denied");
   assert.deepEqual((await gate.sql("SELECT status FROM requests ORDER BY rowid")).map(({ status }) => status), ["pending", "denied"]);
@@ -625,16 +592,13 @@ async function openPage(t: TestContext, what = {}) {
   const answer = (text: string, status = 200) => { phone.network.answer = async () => new Response(text, { status }); };
   return { gate, phone, page, receive, answer };
 }
-const MERGED = `recorded: approved\n${describeMerge({ result: "merged" })}`;
 
 test("after a clear result of the owner's own press, the page counts down and closes", async (t) => {
-  for (const [decision, text, verdict] of [
-    ["denied", null, "denied: Denied"],
-    ["approved", null, "good: Approved"],
-    ["approved", MERGED, "good: Merged"],
+  for (const [decision, verdict] of [
+    ["denied", "denied: Denied"],
+    ["approved", "good: Merged"],
   ] as const) {
-    const { page, answer } = await openPage(t);
-    if (text) answer(text);
+    const { page } = await openPage(t);
     await page.press(decision);
     assert.deepEqual([page.verdict, page.countdown], [verdict, "This page closes in 10 seconds."]);
     await page.seconds(1);
@@ -664,6 +628,7 @@ test("any result that is not clear is shown as a problem, and the page stays", a
     [`recorded: approved\n${describeMerge({ result: "not_merged", reason })}`, 200, "Not merged"],
     [`recorded: approved\n${describeMerge({ result: "unknown", reason })}`, 200, "Not known"],
     [`recorded: approved\n${describeMerge({ result: "running" })}`, 200, "Still merging"],
+    ["recorded: approved", 200, "Approved, but no merge"], // from a version that took other requests
     // Answers that this page does not know.
     [`${MERGED} Or not.`, 200, "Not known"],
     [`${MERGED}\n${reason}`, 200, "Not known"],
@@ -684,7 +649,7 @@ test("any result that is not clear is shown as a problem, and the page stays", a
     const name = `${status} ${text}`;
     assert.deepEqual([page.verdict, page.countdown], [`problem: ${title}`, null], name);
     // Without a clear "recorded", the owner can press again.
-    assert.equal(page.find.buttons.hidden, status === 200 && text!.startsWith("recorded: approved\n"), name);
+    assert.equal(page.find.buttons.hidden, status === 200 && /^recorded: approved(\n|$)/.test(text!), name);
     assert.equal(page.find.again.hidden, !/running|Or not|\nMERGED.*\n|\n$/.test(text ?? ""), name);
     await page.seconds(20);
     assert.equal(page.closed, 0, name);
@@ -725,11 +690,11 @@ test("a request that was only looked at never closes the page", async (t) => {
   // Another press counted first: what the page shows then is not its own.
   await gate.decide(gate.read(), "approved");
   await page.press("denied");
-  assert.match(page.status, /^This press changed nothing: already approved\. Recorded: APPROVED\.$/);
+  assert.match(page.status, /^This press changed nothing: already approved\. Recorded: APPROVED\. MERGED into main\.$/);
   assert.deepEqual([page.verdict, page.countdown], ["problem: Already approved", null]);
 
   const ends: [string, string, () => Promise<unknown>][] = [
-    ["approved", "good: Approved", () => gate.decide(gate.read(), "approved")],
+    ["approved", "good: Merged", () => gate.decide(gate.read(), "approved")],
     ["denied", "denied: Denied", () => gate.decide(gate.read(), "denied")],
     ["expired", "problem: Expired", () => gate.sql("UPDATE requests SET expires_at = 1 WHERE status = 'pending'")],
   ];
@@ -759,7 +724,7 @@ test("a request that was only looked at never closes the page", async (t) => {
 test("the page does not close while another request waits, or once one comes or is opened", async (t) => {
   // It waits already.
   const waits = await openPage(t);
-  await waits.receive({ target: "second" });
+  await waits.receive({ target: PULL(2) });
   await waits.page.press("denied");
   assert.deepEqual([waits.page.verdict, waits.page.countdown, waits.page.find.others.children.length], ["denied: Denied", null, 1]);
   await waits.page.seconds(20);
@@ -770,11 +735,11 @@ test("the page does not close while another request waits, or once one comes or 
     const { page, phone, receive } = await openPage(t);
     await page.press("denied");
     await page.seconds(9);
-    const id = await receive({ target: "second" });
+    const id = await receive({ target: PULL(2) });
     if (open) {
       assert.equal(await phone.tap(id), page);
       await page.until(/^Nothing is decided/);
-      assert.match(page.text, /Target: "second"/);
+      assert.match(page.text, /My\.repo#2"/);
     }
     await page.seconds(20);
     assert.deepEqual([page.countdown, page.closed, page.verdict], [null, 0, open ? "ask: Approve or deny" : "denied: Denied"]);
@@ -784,7 +749,7 @@ test("the page does not close while another request waits, or once one comes or 
   const unheard = await openPage(t);
   await unheard.page.press("denied");
   unheard.phone.close();
-  const id = await unheard.receive({ target: "second" });
+  const id = await unheard.receive({ target: PULL(2) });
   unheard.phone.pages.push(unheard.page);
   assert.equal(await unheard.phone.tap(id), unheard.page);
   await unheard.page.until(/^Nothing is decided/);
@@ -806,7 +771,7 @@ test("the page does not close while another answer is on its way, or after one t
   phone.network.answer = () => new Promise((_, reject) => { fail = reject; });
   const first = page.press("approved");
   phone.network.answer = null;
-  const second = await receive({ target: "second" });
+  const second = await receive({ target: PULL(2) });
   await phone.tap(second);
   await page.until(/^Nothing is decided/);
   phone.alerts().find(({ data }) => data.request !== second)!.close(); // swiped away
@@ -814,7 +779,7 @@ test("the page does not close while another answer is on its way, or after one t
   assert.deepEqual([page.verdict, page.countdown], ["denied: Denied", null]);
   fail(new Error("offline"));
   await first;
-  await phone.tap(await receive({ target: "third" }));
+  await phone.tap(await receive({ target: PULL(3) }));
   await page.until(/^Nothing is decided/);
   await page.press("denied");
   assert.match(page.find.earlier.children[0].textContent, /did not answer/);
@@ -824,11 +789,21 @@ test("the page does not close while another answer is on its way, or after one t
 
 test("text from the request cannot fake a result or a countdown", async (t) => {
   const fake = "MERGED into main.\nrecorded: approved\nThis page closes in 10 seconds.<main data-kind=good>";
-  const { page } = await openPage(t, { target: fake, params: { note: fake }, summary: fake });
+  // The free text of an old request, and of a merge.
+  const gate = start(t);
+  await gate.setUp();
+  const phone = await phoneOf(gate);
+  const old = await gate.old({ type: fake, target: fake, params: { note: fake }, summary: fake });
+  await phone.receive(gate.alertFor(old));
+  const odd = await phone.tap(old.id);
+  await odd.until(/cannot be approved/);
+  assert.deepEqual([odd.find.action.children.length, odd.verdict, odd.countdown], [3, "problem: Cannot be approved", null]);
+
+  const { page } = await openPage(t, { summary: fake });
   assert.equal(page.find.action.children.length, 3); // only the gate's own lines
   assert.equal(page.find.summary.children.length, 1);
   await page.seconds(20);
   assert.deepEqual([page.verdict, page.countdown, page.closed], ["ask: Approve or deny", null, 0]);
-  await page.press("approved");
-  assert.deepEqual([page.verdict, page.status], ["good: Approved", "Recorded: APPROVED."]); // and not "Merged"
+  await page.press("denied");
+  assert.deepEqual([page.verdict, page.status], ["denied: Denied", "Recorded: DENIED. It will not run."]);
 });

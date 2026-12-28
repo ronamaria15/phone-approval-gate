@@ -32,10 +32,14 @@ function test(name: string, run: Run) {
 const action: Action = {
   type: "merge_pr",
   target: "ronamaria15/journal#14",
-  params: { method: "squash", branch: "deps/upgrade" },
+  params: { commit: "a".repeat(40) },
   summary: "Merge PR #14 (dependency upgrade)",
 };
 
+// What GitHub said, when the gate asked. Without it there is no request.
+export const FACTS = { title: "t", files: 1, checks: ["test"] };
+// How an approval reads until its merge has ended.
+const APPROVED = { result: "approved", merge: { result: "running" } };
 const secret = "s".repeat(32);
 
 // What the page on the phone sends, and the setup that is active in these cases.
@@ -50,24 +54,24 @@ function pressParams(id: string, decision: string, expires: number, key = secret
 
 test("pending until decided, then approved with matching hash and approver recorded", (fresh) => {
   const { store } = fresh();
-  const req = store.create(action, 60_000);
+  const req = store.create(action, 60_000, FACTS);
   assert.deepEqual(store.check(req.id, req.hash), { result: "pending" });
   assert.equal(store.decide(req.id, "approved", OWNER), true);
-  assert.deepEqual(store.check(req.id, req.hash), { result: "approved" });
+  assert.deepEqual(store.check(req.id, req.hash), APPROVED);
   assert.equal(store.get(req.id)?.approverId, OWNER);
 });
 
 test("a changed action is rejected even if the original was approved", (fresh) => {
   const { store } = fresh();
-  const req = store.create(action, 60_000);
+  const req = store.create(action, 60_000, FACTS);
   store.decide(req.id, "approved", OWNER);
-  const tampered = hashAction({ ...action, params: { method: "merge" } });
+  const tampered = hashAction({ ...action, params: { commit: "b".repeat(40) } });
   assert.deepEqual(store.check(req.id, tampered), { result: "hash_mismatch" });
 });
 
 test("denied requests stay denied", (fresh) => {
   const { store } = fresh();
-  const req = store.create(action, 60_000);
+  const req = store.create(action, 60_000, FACTS);
   store.decide(req.id, "denied", OWNER);
   assert.deepEqual(store.check(req.id, req.hash), { result: "denied" });
   assert.equal(store.decide(req.id, "approved", OWNER), false);
@@ -75,7 +79,7 @@ test("denied requests stay denied", (fresh) => {
 
 test("unanswered requests expire (default deny) and cannot be decided late", (fresh) => {
   const { store, clock } = fresh();
-  const req = store.create(action, 60_000);
+  const req = store.create(action, 60_000, FACTS);
   clock.advance(60_000);
   assert.deepEqual(store.check(req.id, req.hash), { result: "expired" });
   assert.equal(store.decide(req.id, "approved", OWNER), false);
@@ -88,91 +92,60 @@ test("unknown request id is not found", (fresh) => {
 
 test("a decided request is never reused: a new request starts pending", (fresh) => {
   const { store } = fresh();
-  const first = store.create(action, 60_000);
+  const first = store.create(action, 60_000, FACTS);
   store.decide(first.id, "approved", OWNER);
-  const second = store.create(action, 60_000);
+  const second = store.create(action, 60_000, FACTS);
   assert.notEqual(second.id, first.id);
   assert.deepEqual(store.check(second.id, second.hash), { result: "pending" });
-  assert.deepEqual(store.check(first.id, first.hash), { result: "approved" });
+  assert.deepEqual(store.check(first.id, first.hash), APPROVED);
 });
 
 test("a denial does not block a later request for the same action", (fresh) => {
   const { store } = fresh();
-  const first = store.create(action, 60_000);
+  const first = store.create(action, 60_000, FACTS);
   store.decide(first.id, "denied", OWNER);
-  const second = store.create(action, 60_000);
+  const second = store.create(action, 60_000, FACTS);
   assert.equal(store.decide(second.id, "approved", OWNER), true);
-  assert.deepEqual(store.check(second.id, second.hash), { result: "approved" });
-});
-
-test("a malformed command is rejected before anyone is asked", (fresh) => {
-  const { store } = fresh();
-  const bad: Record<string, unknown>[] = [
-    { command: "" },
-    { command: 5, args: [] },
-    { command: "echo" },
-    { command: "echo", args: "hi" },
-    { command: "echo", args: [1] },
-    { args: ["hi"] },
-    { command: "echo", args: ["a\0b"] },
-  ];
-  for (const params of bad) {
-    assert.throws(() => store.create({ type: "run", target: "t", params, summary: "s" }, 60_000), /command/, JSON.stringify(params));
-  }
-});
-
-test("a command too long to show in full on the phone is rejected", (fresh) => {
-  const { store } = fresh();
-  const params = { command: "echo", args: ["x".repeat(2000)] };
-  assert.throws(() => store.create({ type: "run", target: "t", params, summary: "s" }, 60_000), /too long/);
+  assert.deepEqual(store.check(second.id, second.hash), APPROVED);
 });
 
 test("an action whose details cannot be shown in full on the phone is rejected", (fresh) => {
   const { store } = fresh();
   for (const change of [{ params: { note: "x".repeat(2000) } }, { target: "x".repeat(2000) }, { type: "x".repeat(2000) },
     { params: { note: "\u202e".repeat(200) } }]) { // short, but long once escaped
-    assert.throws(() => store.create({ ...action, ...change }, 60_000), /too long/);
+    assert.throws(() => store.create({ ...action, ...change }, 60_000, FACTS), /too long/);
   }
 });
 
-test("a command does not excuse a type, target, or summary that cannot be shown in full", (fresh) => {
+test("a type, target, and summary that each fit alone, but not together, are rejected", (fresh) => {
   const { store, db } = fresh();
-  const params = { command: "echo", args: ["hi"] };
   for (const field of ["type", "target", "summary"]) {
     for (const text of ["x".repeat(2000), "\u202e".repeat(300)]) { // the second is long only once escaped
-      assert.throws(() => store.create({ ...action, params, [field]: text }, 60_000), /too long/, field);
-      assert.throws(() => store.createWithKey({ ...action, [field]: text }, 60_000, "attempt-0006-uuid"), /too long/, field);
+      assert.throws(() => store.createWithKey({ ...action, [field]: text }, 60_000, "attempt-0006-uuid", FACTS), /too long/, field);
     }
   }
-  // Each fits alone, but not together.
-  assert.throws(() => store.create({ ...action, target: "x".repeat(600), params: { command: "echo", args: ["x".repeat(600)] } }, 60_000), /too long/);
+  assert.throws(() => store.create({ ...action, target: "x".repeat(600), params: { note: "x".repeat(600) } }, 60_000, FACTS), /too long/);
   assert.deepEqual(db.all("SELECT id FROM requests"), []);
 });
 
 test("an action the database would change is rejected", (fresh) => {
   const { store, db } = fresh();
   // Half of a two-part character cannot be stored, and a number becomes text.
-  // The phone and the executor would then get something nobody asked for.
+  // The phone and the merge would then get something nobody asked for.
   for (const field of ["type", "target", "summary"]) {
     for (const value of ["a\ud800b", 5]) {
-      assert.throws(() => store.create({ ...action, [field]: value }, 60_000), /cannot be stored exactly/, `${field} ${typeof value}`);
+      assert.throws(() => store.create({ ...action, [field]: value }, 60_000, FACTS), /cannot be stored exactly/, `${field} ${typeof value}`);
     }
   }
   assert.deepEqual(db.all("SELECT id FROM requests"), []);
-});
-
-test("a command cannot carry other params, which its owner would not see", (fresh) => {
-  const { store } = fresh();
-  const params = { command: "echo", args: ["hi"], sha: "evil" };
-  assert.throws(() => store.create({ ...action, params }, 60_000), /only command and args/);
 });
 
 // Idempotency keys (ADR 0002).
 
 test("same key and action returns the existing request without a new one", (fresh) => {
   const { store } = fresh();
-  const first = store.createWithKey(action, 60_000, "attempt-0001-uuid");
-  const retry = store.createWithKey(action, 60_000, "attempt-0001-uuid");
+  const first = store.createWithKey(action, 60_000, "attempt-0001-uuid", FACTS);
+  const retry = store.createWithKey(action, 60_000, "attempt-0001-uuid", FACTS);
   assert.equal(first.reused, false);
   assert.equal(retry.reused, true);
   assert.equal(retry.request.id, first.request.id);
@@ -180,57 +153,57 @@ test("same key and action returns the existing request without a new one", (fres
 
 test("a retry returns the current status, including a decision made in between", (fresh) => {
   const { store } = fresh();
-  const first = store.createWithKey(action, 60_000, "attempt-0002-uuid");
+  const first = store.createWithKey(action, 60_000, "attempt-0002-uuid", FACTS);
   store.decide(first.request.id, "approved", OWNER);
-  const retry = store.createWithKey(action, 60_000, "attempt-0002-uuid");
+  const retry = store.createWithKey(action, 60_000, "attempt-0002-uuid", FACTS);
   assert.equal(retry.request.status, "approved");
 });
 
 test("same key with a different action is rejected", (fresh) => {
   const { store } = fresh();
-  store.createWithKey(action, 60_000, "attempt-0003-uuid");
-  const changed = { ...action, params: { method: "merge" } };
-  assert.throws(() => store.createWithKey(changed, 60_000, "attempt-0003-uuid"), /different action/);
+  store.createWithKey(action, 60_000, "attempt-0003-uuid", FACTS);
+  const changed = { ...action, params: { commit: "b".repeat(40) } };
+  assert.throws(() => store.createWithKey(changed, 60_000, "attempt-0003-uuid", FACTS), /different action/);
 });
 
 test("no key creates a new request every time", (fresh) => {
   const { store } = fresh();
-  const a = store.create(action, 60_000);
-  const b = store.create(action, 60_000);
+  const a = store.create(action, 60_000, FACTS);
+  const b = store.create(action, 60_000, FACTS);
   assert.notEqual(a.id, b.id);
 });
 
 test("a retry is recorded in the audit log", (fresh) => {
   const { store, db } = fresh();
-  const first = store.createWithKey(action, 60_000, "attempt-0004-uuid");
-  store.createWithKey(action, 60_000, "attempt-0004-uuid");
+  const first = store.createWithKey(action, 60_000, "attempt-0004-uuid", FACTS);
+  store.createWithKey(action, 60_000, "attempt-0004-uuid", FACTS);
   const rows = db.all<{ event: string }>("SELECT event FROM events WHERE request_id = ? ORDER BY seq", first.request.id);
-  assert.deepEqual(rows.map((r) => r.event), ["requested", "reused"]);
+  assert.deepEqual(rows.map((r) => r.event), ["requested", "merge_ready", "reused"]);
 });
 
 // The audit log and direct SQL attacks (ADR 0003).
 
 test("every event for a request is recorded in order", (fresh) => {
   const { store, db } = fresh();
-  const req = store.create(action, 60_000);
+  const req = store.create(action, 60_000, FACTS);
   store.check(req.id, req.hash);
   store.decide(req.id, "approved", OWNER);
   store.check(req.id, req.hash);
   const rows = db.all<{ event: string; actor_id: string | null }>("SELECT event, actor_id FROM events WHERE request_id = ? ORDER BY seq", req.id);
-  assert.deepEqual(rows.map((r) => r.event), ["requested", "checked", "decided", "checked"]);
-  assert.equal(rows[2].actor_id, OWNER);
+  assert.deepEqual(rows.map((r) => r.event), ["requested", "merge_ready", "checked", "decided", "checked"]);
+  assert.equal(rows[3].actor_id, OWNER);
 });
 
 test("the audit log cannot be updated or deleted, even with direct SQL", (fresh) => {
   const { store, db } = fresh();
-  const req = store.create(action, 60_000);
+  const req = store.create(action, 60_000, FACTS);
   assert.throws(() => db.all(`UPDATE events SET event = 'tampered' WHERE request_id = '${req.id}'`), /append-only/);
   assert.throws(() => db.all(`DELETE FROM events WHERE request_id = '${req.id}'`), /append-only/);
 });
 
 test("a decided request cannot change status, even with direct SQL", (fresh) => {
   const { store, db } = fresh();
-  const req = store.create(action, 60_000);
+  const req = store.create(action, 60_000, FACTS);
   store.decide(req.id, "approved", OWNER);
   assert.throws(
     () => db.all(`UPDATE requests SET status = 'denied' WHERE id = '${req.id}'`),
@@ -240,7 +213,7 @@ test("a decided request cannot change status, even with direct SQL", (fresh) => 
 
 test("an idempotency key cannot be stored twice, even with direct SQL", (fresh) => {
   const { store, db } = fresh();
-  store.createWithKey(action, 60_000, "dup-key-0000001");
+  store.createWithKey(action, 60_000, "dup-key-0000001", FACTS);
   assert.throws(
     () => db.all(`INSERT INTO requests (id, action_type, target, params_json, summary, hash, idempotency_key, status, created_at, expires_at)
       VALUES ('x', 't', 't', '{}', 's', 'h', 'dup-key-0000001', 'pending', 0, 1)`),
@@ -252,17 +225,17 @@ test("an idempotency key cannot be stored twice, even with direct SQL", (fresh) 
 
 test("consumption and refusals are written to the audit log", (fresh) => {
   const { store, db } = fresh();
-  const req = store.create(action, 60_000);
+  const req = store.create(action, 60_000, FACTS);
   store.decide(req.id, "approved", OWNER);
   store.consume(req.id, req.hash);
   store.consume(req.id, req.hash);
   const rows = db.all<{ event: string }>("SELECT event FROM events WHERE request_id = ? ORDER BY seq", req.id);
-  assert.deepEqual(rows.map((r) => r.event), ["requested", "decided", "consumed", "refused"]);
+  assert.deepEqual(rows.map((r) => r.event), ["requested", "merge_ready", "decided", "consumed", "refused"]);
 });
 
 test("the database refuses a second use of an approval, even with direct SQL", (fresh) => {
   const { store, db } = fresh();
-  const req = store.create(action, 60_000);
+  const req = store.create(action, 60_000, FACTS);
   store.decide(req.id, "approved", OWNER);
   store.consume(req.id, req.hash);
   assert.throws(
@@ -276,37 +249,65 @@ test("only an approved, unexpired, exact match can be spent, and only once", (fr
   const refused = (reason: string) => ({ result: "refused", reason });
   assert.deepEqual(store.consume("nope", "x"), refused("not_found"));
 
-  const denied = store.create(action, 60_000);
+  const denied = store.create(action, 60_000, FACTS);
   store.decide(denied.id, "denied", OWNER);
   assert.deepEqual(store.consume(denied.id, denied.hash), refused("not_approved"));
 
-  const req = store.create(action, 60_000);
+  const req = store.create(action, 60_000, FACTS);
   assert.deepEqual(store.consume(req.id, req.hash), refused("not_approved"));
   store.decide(req.id, "approved", OWNER);
   assert.deepEqual(store.consume(req.id, "f".repeat(64)), refused("hash_mismatch"));
   assert.deepEqual(store.consume(req.id, req.hash), { result: "consumed" });
   assert.deepEqual(store.consume(req.id, req.hash), refused("already_consumed"));
 
-  const late = store.create(action, 60_000);
+  const late = store.create(action, 60_000, FACTS);
   store.decide(late.id, "approved", OWNER);
   clock.advance(60_000);
   assert.deepEqual(store.consume(late.id, late.hash), refused("expired"));
+});
+
+// Only merges (ADR 0019).
+
+test("a request cannot be saved without what GitHub said about it", (fresh) => {
+  const { store, db } = fresh();
+  assert.throws(() => store.create(action, 60_000, undefined as never), /GitHub was not asked/);
+  assert.throws(() => store.createWithKey(action, 60_000, "attempt-0013-uuid"), /GitHub was not asked/);
+  assert.deepEqual([db.all("SELECT id FROM requests"), db.all("SELECT seq FROM events")], [[], []]);
+});
+
+test("an approval from before the gate only merged is never spent, and never read as approved", (fresh) => {
+  const { store, db, clock } = fresh();
+  const hash = hashAction(action);
+  for (const status of ["approved", "pending"]) {
+    db.all(`INSERT INTO requests (id, action_type, target, params_json, summary, hash, status, created_at, expires_at, decided_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`, status, action.type, action.target, JSON.stringify(action.params), action.summary, hash, status, clock.now() + HOUR, clock.now());
+    for (const given of [hash, "wrong"]) assert.deepEqual(store.consume(status, given), { result: "refused", reason: "not_a_merge" });
+    assert.equal(store.get(status)!.consumedAt, undefined);
+    assert.deepEqual(refusedEvents(db, status), Array(2).fill({ reason: "not_a_merge" }));
+  }
+  assert.equal(store.check("approved", hash).result, "refused");
+  assert.equal(store.check("pending", hash).result, "pending");
+  // A signature that is right in every way does not approve it, and can deny it.
+  const press = (decision: string) => handleDecision(store, secret, pressParams("pending", decision, clock.now() + HOUR), OWNER, isActive);
+  assert.deepEqual(press("approved"), { status: 409, message: "the gate only merges, so this request cannot be approved" });
+  assert.equal(store.get("pending")!.status, "pending");
+  assert.equal(press("denied").status, 200);
 });
 
 // Phone decisions.
 
 test("a valid button press records the decision and the approver", (fresh) => {
   const { store } = fresh();
-  const req = store.create(action, 60_000);
+  const req = store.create(action, 60_000, FACTS);
   const res = handleDecision(store, secret, pressParams(req.id, "approved", req.expiresAt), OWNER, isActive);
   assert.equal(res.status, 200);
-  assert.deepEqual(store.check(req.id, req.hash), { result: "approved" });
+  assert.deepEqual(store.check(req.id, req.hash), APPROVED);
   assert.equal(store.get(req.id)?.approverId, OWNER);
 });
 
 test("a forged signature is rejected, recorded, and changes nothing", (fresh) => {
   const { store, db } = fresh();
-  const req = store.create(action, 60_000);
+  const req = store.create(action, 60_000, FACTS);
   const res = handleDecision(store, secret, pressParams(req.id, "approved", req.expiresAt, "x".repeat(32)), OWNER, isActive);
   assert.equal(res.status, 403);
   assert.deepEqual(store.check(req.id, req.hash), { result: "pending" });
@@ -316,7 +317,7 @@ test("a forged signature is rejected, recorded, and changes nothing", (fresh) =>
 
 test("a press after expiry is rejected even with a valid signature", (fresh) => {
   const { store, clock } = fresh();
-  const req = store.create(action, 60_000);
+  const req = store.create(action, 60_000, FACTS);
   clock.advance(60_000);
   const res = handleDecision(store, secret, pressParams(req.id, "approved", req.expiresAt), OWNER, isActive);
   assert.equal(res.status, 409);
@@ -325,7 +326,7 @@ test("a press after expiry is rejected even with a valid signature", (fresh) => 
 
 test("a second press on a decided request does not change it", (fresh) => {
   const { store } = fresh();
-  const req = store.create(action, 60_000);
+  const req = store.create(action, 60_000, FACTS);
   handleDecision(store, secret, pressParams(req.id, "denied", req.expiresAt), OWNER, isActive);
   const res = handleDecision(store, secret, pressParams(req.id, "approved", req.expiresAt), OWNER, isActive);
   assert.equal(res.status, 409);
@@ -347,14 +348,14 @@ const breakLog = (db: GateDatabase) =>
 test("a request that cannot be logged is not created", (fresh) => {
   const { store, db } = fresh();
   breakLog(db);
-  assert.throws(() => store.create(action, 60_000), /log is broken/);
-  assert.throws(() => store.createWithKey(action, 60_000, "attempt-0005-uuid"), /log is broken/);
+  assert.throws(() => store.create(action, 60_000, FACTS), /log is broken/);
+  assert.throws(() => store.createWithKey(action, 60_000, "attempt-0005-uuid", FACTS), /log is broken/);
   assert.deepEqual(db.all("SELECT id FROM requests"), []);
 });
 
 test("a decision that cannot be logged is not recorded", (fresh) => {
   const { store, db } = fresh();
-  const req = store.create(action, 60_000);
+  const req = store.create(action, 60_000, FACTS);
   breakLog(db);
   assert.throws(() => handleDecision(store, secret, pressParams(req.id, "approved", req.expiresAt), OWNER, isActive), /log is broken/);
   assert.equal(store.get(req.id)?.status, "pending");
@@ -362,7 +363,7 @@ test("a decision that cannot be logged is not recorded", (fresh) => {
 
 test("a spend that cannot be logged does not succeed or use up the approval", (fresh) => {
   const { store, db } = fresh();
-  const req = store.create(action, 60_000);
+  const req = store.create(action, 60_000, FACTS);
   store.decide(req.id, "approved", OWNER);
   breakLog(db);
   assert.throws(() => store.consume(req.id, req.hash), /log is broken/);
@@ -373,15 +374,14 @@ test("a spend that cannot be logged does not succeed or use up the approval", (f
 // (ADR 0014). So from then on, no approval may start one.
 test("a merge can begin 59 seconds after the approval, and not after 60", (fresh) => {
   const { store, db, clock } = fresh();
-  const facts = { title: "t", files: 1, checks: ["test"] };
-  const [early, late] = [1, 2].map(() => store.create(action, 60 * 60_000, null, facts));
+  const [early, late] = [1, 2].map(() => store.create(action, 60 * 60_000, FACTS));
   for (const { id } of [early, late]) store.decide(id, "approved", OWNER);
   clock.advance(59_000);
   assert.deepEqual(store.mergeState(store.get(late.id)!), { result: "running" });
-  assert.deepEqual(store.consumeForMerge(early.id, early.hash), { result: "consumed" });
+  assert.deepEqual(store.consume(early.id, early.hash), { result: "consumed" });
   clock.advance(1_000);
   assert.deepEqual(store.mergeState(store.get(late.id)!), { result: "not_merged", reason: "the gate stopped before it began" });
-  assert.deepEqual(store.consumeForMerge(late.id, late.hash), { result: "refused", reason: "expired" });
+  assert.deepEqual(store.consume(late.id, late.hash), { result: "refused", reason: "expired" });
   assert.equal(store.get(late.id)!.consumedAt, undefined);
   assert.deepEqual(db.all<{ detail_json: string }>("SELECT detail_json FROM events WHERE event = 'refused' AND request_id = ?", late.id)
     .map((row) => row.detail_json), ['{"reason":"expired"}']);
@@ -434,26 +434,26 @@ const refusals = (db: GateDatabase) => Object.fromEntries(
 
 test("an agent cannot flood the phone: 5 new requests an hour and 20 a day", (fresh) => {
   const { store, db, clock } = fresh();
-  const first = store.createWithKey(action, 48 * HOUR, "attempt-0007-uuid").request;
-  for (let i = 0; i < 4; i++) store.create(action, HOUR);
-  assert.throws(() => store.create(action, HOUR), /too many/);
-  assert.throws(() => store.createWithKey(action, HOUR, "attempt-0008-uuid"), /too many/);
+  const first = store.createWithKey(action, 48 * HOUR, "attempt-0007-uuid", FACTS).request;
+  for (let i = 0; i < 4; i++) store.create(action, HOUR, FACTS);
+  assert.throws(() => store.create(action, HOUR, FACTS), /too many/);
+  assert.throws(() => store.createWithKey(action, HOUR, "attempt-0008-uuid", FACTS), /too many/);
   // The limit covers new questions only. A retry, an answer, and a spend work.
-  assert.equal(store.createWithKey(action, HOUR, "attempt-0007-uuid").reused, true);
+  assert.equal(store.createWithKey(action, HOUR, "attempt-0007-uuid", FACTS).reused, true);
   assert.equal(store.decide(first.id, "approved", OWNER), true);
   assert.deepEqual(store.consume(first.id, first.hash), { result: "consumed" });
 
   for (let hour = 1; hour < 4; hour++) {
     clock.advance(HOUR);
-    for (let i = 0; i < 5; i++) store.create(action, HOUR);
+    for (let i = 0; i < 5; i++) store.create(action, HOUR, FACTS);
   }
   clock.advance(20 * HOUR);
-  assert.throws(() => store.create(action, HOUR), /too many/);
+  assert.throws(() => store.create(action, HOUR, FACTS), /too many/);
   // The limit is in the database, so a restart does not reset it.
-  assert.throws(() => new ApprovalStore(db, clock.now).create(action, HOUR), /too many/);
+  assert.throws(() => new ApprovalStore(db, clock.now).create(action, HOUR, FACTS), /too many/);
   assert.equal(db.all("SELECT id FROM requests").length, 20);
   clock.advance(HOUR); // the first five are now a day old
-  store.create(action, HOUR);
+  store.create(action, HOUR, FACTS);
 });
 
 test("a flood of refusals is logged in ever larger blocks, even across restarts", (fresh) => {
@@ -490,7 +490,7 @@ test("a block that was not saved covers nothing", (fresh) => {
 
 test("forged decisions cannot fill the audit log or block the real one", (fresh) => {
   const { store, db } = fresh();
-  const req = store.create(action, 60_000);
+  const req = store.create(action, 60_000, FACTS);
   const press = (key: string) => handleDecision(store, secret, pressParams(req.id, "approved", req.expiresAt, key), OWNER, isActive).status;
   for (let i = 0; i < 250; i++) assert.equal(press("x".repeat(32)), 403);
   // 100 one by one, then one that covers the rest of the day.
@@ -504,7 +504,7 @@ test("forged decisions cannot fill the audit log or block the real one", (fresh)
 
 test("refused spends cannot fill the audit log or block a good one", (fresh) => {
   const { store, db } = fresh();
-  const req = store.create(action, 60_000);
+  const req = store.create(action, 60_000, FACTS);
   store.decide(req.id, "approved", OWNER);
   for (let i = 0; i < 250; i++) assert.deepEqual(store.consume(req.id, "wrong"), { result: "refused", reason: "hash_mismatch" });
   assert.equal(db.all("SELECT seq FROM events WHERE event = 'refused'").length, 101);
@@ -514,23 +514,23 @@ test("refused spends cannot fill the audit log or block a good one", (fresh) => 
 
 test("checking too often is refused, and does not block a request, a decision, or a spend", (fresh) => {
   const { store, db, clock } = fresh();
-  const { request: req } = store.createWithKey(action, 48 * HOUR, "attempt-0009-uuid");
+  const { request: req } = store.createWithKey(action, 48 * HOUR, "attempt-0009-uuid", FACTS);
   let checks = 0;
   while (store.check(req.id, req.hash).result === "pending" && checks < 5000) checks++;
-  assert.equal(checks, 1199); // the request itself was the first event
+  assert.equal(checks, 1198); // the request itself made the first two events
   assert.deepEqual(new ApprovalStore(db, clock.now).check(req.id, req.hash), { result: "rate_limited" });
-  assert.throws(() => store.createWithKey(action, HOUR, "attempt-0009-uuid"), /too many/);
+  assert.throws(() => store.createWithKey(action, HOUR, "attempt-0009-uuid", FACTS), /too many/);
   // One more event says that checks and retries of this request were refused.
   assert.equal(db.all("SELECT seq FROM events").length, 1201);
   assert.equal(refusals(db)["mcp too_many_calls"], 2);
 
-  store.create(action, HOUR);
+  store.create(action, HOUR, FACTS);
   assert.equal(store.decide(req.id, "approved", OWNER), true);
   // Even a real approval reads as "no" here. Nothing runs on it.
   assert.deepEqual(store.check(req.id, req.hash), { result: "rate_limited" });
   assert.deepEqual(store.consume(req.id, req.hash), { result: "consumed" });
   clock.advance(HOUR);
-  assert.deepEqual(store.check(req.id, req.hash), { result: "approved" });
+  assert.equal(store.check(req.id, req.hash).result, "approved");
 });
 
 // A refusal of a real request always leaves an event that names it (rule 4).
@@ -542,7 +542,7 @@ const rest = (reason: string) => ({ reason, covers_rest_of_day: true });
 
 test("a flood of refused spends on one request does not hide an attack on another", (fresh) => {
   const { store, db, clock } = fresh();
-  const [a, b, c] = [1, 2, 3].map(() => store.create(action, 48 * HOUR));
+  const [a, b, c] = [1, 2, 3].map(() => store.create(action, 48 * HOUR, FACTS));
   for (const { id } of [a, b, c]) store.decide(id, "approved", OWNER);
   for (const { id, hash } of [a, b]) store.consume(id, hash);
   for (let i = 0; i < 300; i++) store.consume(a.id, a.hash); // replays
@@ -554,6 +554,7 @@ test("a flood of refused spends on one request does not hide an attack on anothe
   store.consume(c.id, "wrong");
   assert.deepEqual(refusedEvents(db, b.id), [rest("already_consumed"), rest("hash_mismatch")]);
   assert.deepEqual(refusedEvents(db, c.id), [rest("hash_mismatch")]);
+  assert.deepEqual(store.consume(c.id, c.hash), { result: "consumed" });
 
   // Repeats add nothing, even if the gate restarts before each one.
   for (let i = 0; i < 200; i++) new ApprovalStore(db, clock.now).consume(b.id, "wrong");
@@ -563,12 +564,11 @@ test("a flood of refused spends on one request does not hide an attack on anothe
   for (let i = 0; i < 300; i++) store.consume(a.id, "wrong");
   store.consume(b.id, "wrong");
   assert.deepEqual(refusedEvents(db, b.id).slice(2), [rest("hash_mismatch")]);
-  assert.deepEqual(store.consume(c.id, c.hash), { result: "consumed" });
 });
 
 test("a flood of forged decisions on one request does not hide a forged one on another", (fresh) => {
   const { store, db } = fresh();
-  const [a, b] = [1, 2].map(() => store.create(action, HOUR));
+  const [a, b] = [1, 2].map(() => store.create(action, HOUR, FACTS));
   const press = (req: typeof a, key: string) => handleDecision(store, secret, pressParams(req.id, "approved", req.expiresAt, key), OWNER, isActive).status;
   for (let i = 0; i < 300; i++) press(a, "x".repeat(32));
   for (let i = 0; i < 50; i++) assert.equal(press(b, "x".repeat(32)), 403);
@@ -578,20 +578,20 @@ test("a flood of forged decisions on one request does not hide a forged one on a
 
 test("a check or retry that is refused for too many calls names its request", (fresh) => {
   const { store, db } = fresh();
-  const a = store.create(action, 48 * HOUR);
-  const { request: b } = store.createWithKey(action, 48 * HOUR, "attempt-0010-uuid");
-  const { request: c } = store.createWithKey(action, 48 * HOUR, "attempt-0011-uuid");
+  const a = store.create(action, 48 * HOUR, FACTS);
+  const { request: b } = store.createWithKey(action, 48 * HOUR, "attempt-0010-uuid", FACTS);
+  const { request: c } = store.createWithKey(action, 48 * HOUR, "attempt-0011-uuid", FACTS);
   while (store.check(a.id, a.hash).result !== "rate_limited");
   for (let i = 0; i < 50; i++) assert.deepEqual(store.check(b.id, "wrong"), { result: "rate_limited" });
-  for (let i = 0; i < 50; i++) assert.throws(() => store.createWithKey(action, HOUR, "attempt-0011-uuid"), /too many/);
+  for (let i = 0; i < 50; i++) assert.throws(() => store.createWithKey(action, HOUR, "attempt-0011-uuid", FACTS), /too many/);
   for (const { id } of [a, b, c]) assert.deepEqual(refusedEvents(db, id), [rest("too_many_calls")]);
 });
 
 test("a used idempotency key with a different action is logged on the request it names", (fresh) => {
   const { store, db } = fresh();
-  const { request } = store.createWithKey(action, HOUR, "attempt-0012-uuid");
+  const { request } = store.createWithKey(action, HOUR, "attempt-0012-uuid", FACTS);
   for (let i = 0; i < 50; i++) {
-    assert.throws(() => store.createWithKey({ ...action, target: "o/r#evil" }, HOUR, "attempt-0012-uuid"), /different action/);
+    assert.throws(() => store.createWithKey({ ...action, target: "o/r#evil" }, HOUR, "attempt-0012-uuid", FACTS), /different action/);
   }
   assert.deepEqual(refusedEvents(db, request.id), [rest("different_action")]);
 });
@@ -613,7 +613,7 @@ test("only the newest phone setup answers, and the log says which one did", (fre
   const { store, db, clock } = gate;
   const setups = new PhoneSetups(db, { webhookSecret: secret, ownerCredential }, clock.now);
   assert.equal(setups.active(), null);
-  const req = store.create(action, HOUR);
+  const req = store.create(action, HOUR, FACTS);
   assert.equal(answer(gate, setups, req, "nobody").status, 409);
 
   assert.equal(setups.add(phone("one")), null);

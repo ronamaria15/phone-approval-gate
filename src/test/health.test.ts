@@ -47,7 +47,7 @@ test("the health answer names the version, and reveals no secret or setting", as
 
   // Without a secret the new version still says which one it is.
   const logs: string[] = [];
-  for (const name of ["WEBHOOK_SECRET", "REQUEST_CREDENTIAL", "SPEND_CREDENTIAL", "OWNER_CREDENTIAL", "PUBLIC_BASE_URL"]) {
+  for (const name of ["WEBHOOK_SECRET", "REQUEST_CREDENTIAL", "OWNER_CREDENTIAL", "PUBLIC_BASE_URL"]) {
     const bad = start(t, "deployed", { bindings: without(name) });
     const answer = await bad.get("/health");
     assert.deepEqual([answer.status, answer.json()], [503, { status: "not configured", commit: COMMIT }], name);
@@ -78,6 +78,13 @@ test("asking for health many times writes nothing, and only GET is answered", as
 });
 
 // The database attacks.
+
+// An attack that is left out would not be missed by the health check, because the
+// list there is the same one.
+test("there are 22 attacks", () => {
+  assert.equal(new Set(names).size, 22);
+  assert.deepEqual(names.filter((name) => name.startsWith("spend ")), ["spend an approval twice", "spend a request nobody approved", "spend an approval for a different action"]);
+});
 
 test("the deployed Worker refuses every database attack, even before it has any secrets", async (t) => {
   const { get } = start(t, "deployed", { bindings: {} });

@@ -2,29 +2,28 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { LimitReached, type ApprovalStore } from "./approvals.js";
 import type { Notifier } from "./chrome-notify.js";
-import { MAX_SUMMARY_LENGTH } from "./command.js";
-import { MERGE_TYPE, type MergeFacts, type Merger } from "./merge.js";
+import { MAX_SUMMARY_LENGTH } from "./describe.js";
+import { ASK_AGAIN, MERGE_TYPE, type MergeFacts, type Merger } from "./merge.js";
 import { NotMerged } from "./github.js";
 
 const DEFAULT_TTL_MINUTES = 30;
 
-// Told to the agent only by a gate that can merge.
-const ASK_TO_MERGE = ` To merge a pull request, use the type ${MERGE_TYPE}, a target like owner/repo#14, and the params {"commit": "<the full id of its newest commit>"}. The gate merges it by itself as soon as the owner approves. Never merge it yourself.`;
-const CHECK_A_MERGE = " For a merge that the gate does by itself, approved comes with merge: merged, running (check again), not_merged and why, or unknown. Do not merge it yourself, whatever it says.";
+const ELSE = "For anything else, ask the owner in the chat, with the exact action, and end your turn. No answer means no.";
+const ONLY_MERGES = `this gate only merges pull requests, with the type ${MERGE_TYPE}.`;
 
 // What an agent can do: ask, and check.
-export function createMcpServer(store: ApprovalStore, notifier: Notifier, log: (msg: string) => void, merger: Merger | null = null): McpServer {
+export function createMcpServer(store: ApprovalStore, notifier: Notifier, log: (msg: string) => void, merger: Merger): McpServer {
   const server = new McpServer({ name: "phone-agent-gate", version: "0.2.0" });
 
   server.registerTool(
     "request_approval",
     {
       description:
-        "Ask the human owner to approve a specific action before it runs. Returns a request_id and the action's hash. Nothing runs until check_approval returns approved for that hash. Pass the same idempotency_key when retrying the same attempt, so the owner is not asked twice. If there is a notification_error, tell the owner what it says: the alert may not have reached their phone." + (merger ? ASK_TO_MERGE : ""),
+        `Ask the owner to approve the merge of a pull request on their phone. This gate only merges. ${ELSE} The gate merges by itself as soon as the owner approves, so never merge it yourself. After asking, tell the owner in one short message what to approve, and end your turn: do not sleep, schedule a check, or keep checking. Pass the same idempotency_key when retrying the same attempt, so the owner is not asked twice. If there is a notification_error, tell the owner what it says: the alert may not have reached their phone.`,
       inputSchema: {
-        type: z.string().describe("Action type, e.g. merge_pr"),
-        target: z.string().describe("What the action applies to, e.g. owner/repo#14"),
-        params: z.record(z.string(), z.unknown()).describe('Exact parameters the executor will use. To run a command: {"command": "npm", "args": ["publish"]}. The executor runs exactly this, without a shell; actions without a command cannot be run by it.'),
+        type: z.string().describe(`Always ${MERGE_TYPE}`),
+        target: z.string().describe("The pull request, like owner/repo#14"),
+        params: z.record(z.string(), z.unknown()).describe('Exactly {"commit": "<the full id of its newest commit>"}'),
         summary: z.string().max(MAX_SUMMARY_LENGTH).describe("One line the owner reads on their phone"),
         ttl_minutes: z.number().int().min(1).max(24 * 60).optional().describe("How long the approval stays valid"),
         idempotency_key: z.string().min(8).max(128).optional().describe("Stable key for one logical attempt, e.g. a UUID kept across retries"),
@@ -37,20 +36,30 @@ export function createMcpServer(store: ApprovalStore, notifier: Notifier, log: (
         store.countRefusal("mcp", reason);
         return { isError: true, content: [{ type: "text" as const, text }] };
       };
+      const notAsked = (reason: string, why: string) => refuse(reason, `The owner was not asked: ${why}`);
+      // A retry brings no new question. But the request that it names can be from
+      // before the gate only merged, and then nobody can approve it.
+      const earlier = idempotency_key && store.idOf(idempotency_key);
+      if (type !== MERGE_TYPE || (earlier && !store.mergeFacts(earlier))) {
+        if (earlier) store.noteRefusal(earlier, "refused", "not_a_merge");
+        return notAsked("not_a_merge", [ONLY_MERGES, ...(type === MERGE_TYPE ? [ASK_AGAIN] : []), ELSE].join(" "));
+      }
       // GitHub is asked before the owner is, but not for a request that is over
-      // the limit anyway: GitHub limits the App's calls too. A retry brings no
-      // new question, so it needs no new answer either.
+      // the limit anyway: GitHub limits the App's calls too.
       let facts: MergeFacts | undefined;
-      if (merger && type === MERGE_TYPE && !(idempotency_key && store.hasKey(idempotency_key))) {
-        try {
+      try {
+        merger.requireOn();
+        if (!earlier) {
           store.requireRoom();
           facts = await merger.check(action);
-        } catch (err) {
-          if (err instanceof LimitReached) return refuse(err.reason, err.message);
-          const reason = err instanceof NotMerged ? err.message : "the gate had an error";
-          log(`did not ask for a merge: ${reason}`);
-          return refuse("merge_not_possible", `The owner was not asked: ${reason}`);
         }
+      } catch (err) {
+        if (err instanceof LimitReached) return refuse(err.reason, err.message);
+        const reason = err instanceof NotMerged ? err.message : "the gate had an error";
+        log(`did not ask for a merge: ${reason}`);
+        // A refusal of a real request always names it (ADR 0007).
+        if (earlier) store.noteRefusal(earlier, "refused", "merge_not_possible");
+        return notAsked("merge_not_possible", reason);
       }
       let request;
       let reused = false;
@@ -58,7 +67,7 @@ export function createMcpServer(store: ApprovalStore, notifier: Notifier, log: (
         if (idempotency_key) {
           ({ request, reused } = store.createWithKey(action, ttlMs, idempotency_key, facts));
         } else {
-          request = store.create(action, ttlMs, null, facts);
+          request = store.create(action, ttlMs, facts!);
         }
       } catch (err) {
         return refuse(err instanceof LimitReached ? err.reason : "not_created", (err as Error).message);
@@ -104,7 +113,7 @@ export function createMcpServer(store: ApprovalStore, notifier: Notifier, log: (
     "check_approval",
     {
       description:
-        "Check whether a request was approved. Pass the hash from request_approval; a mismatch means the action changed and must be re-approved. rate_limited means you check too often: wait, and do not run the action." + (merger ? CHECK_A_MERGE : ""),
+        "See how a request ended. Call this once, and only when the owner writes again or something else wakes you, such as an event on the pull request. If it is still pending or running, say so and end your turn. Pass the hash from request_approval; a mismatch means the action changed and must be approved again. approved comes with merge: merged, running, not_merged and why, or unknown. Anything but merged means that you do not start work that needs the merge. Do not merge it yourself, whatever it says. rate_limited means that you check too often.",
       inputSchema: {
         request_id: z.string(),
         hash: z.string(),

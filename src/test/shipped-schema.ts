@@ -1,8 +1,8 @@
 // The SQL that each version ran on a Durable Object, exactly as it shipped. Each
 // was copied from the merge commit on main that is named beside it. A live
 // database has run this text, so never update a copy, and never import it from
-// today's code: upgrade.test.ts compares the two. A new version is added here
-// once it has shipped.
+// today's code: upgrade.test.ts compares the two. A new version's copy is added in
+// the same PR as its migration, and never changed after it ships.
 export const SHIPPED: Record<number, string> = {
   // 382cce1. A Durable Object began at version 2 (ADR 0005)
   2: `

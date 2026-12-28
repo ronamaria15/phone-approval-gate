@@ -1,5 +1,5 @@
 import type { Action, ApprovalRequest, ApprovalStore } from "./approvals.js";
-import { describeAction, visible } from "./command.js";
+import { describeAction, visible } from "./describe.js";
 import type { WorkerSettings } from "./config.js";
 import { COMMIT_ID, NotMerged, readPrivateKey, Repository, type App, type Person } from "./github.js";
 
@@ -7,6 +7,9 @@ import { COMMIT_ID, NotMerged, readPrivateKey, Repository, type App, type Person
 // The code that merges is the code that checks the approval.
 
 export const MERGE_TYPE = "merge_pr";
+// For a merge that was asked for before the gate could merge. Without this, the
+// agent could take it to the chat, where it does not belong.
+export const ASK_AGAIN = "To merge, make a new request with a new idempotency_key.";
 
 // What GitHub said when the agent asked. The owner sees it before answering.
 export interface MergeFacts { title: string; files: number; checks: string[] }
@@ -126,17 +129,23 @@ export class Merger {
   // "wrong" means that the owner wants merging, but a setting is not right.
   constructor(private settings: MergeSettings | null | "wrong", private times = MERGE_TIMES) {}
 
+  // Throws if merging is off.
+  requireOn(): MergeSettings {
+    if (this.settings === null || this.settings === "wrong") throw new NotMerged("merging is not set up, or a setting for it is wrong");
+    return this.settings;
+  }
+
   // What the action asks for, if the gate merges it at all.
   private targetOf({ type, target, params }: Action) {
-    if (this.settings === null || this.settings === "wrong") throw new NotMerged("merging is not set up, or a setting for it is wrong");
+    const { repos, app, person } = this.requireOn();
     const [, repo, number] = /^([\w.\/-]+)#([1-9]\d{0,8})$/.exec(target) ?? [];
     const { commit, ...others } = params;
     if (type !== MERGE_TYPE || repo === undefined || typeof commit !== "string" || !COMMIT_ID.test(commit) || Object.keys(others).length > 0) {
       throw new NotMerged('a merge needs a target like owner/repo#14, and exactly these params: {"commit": "<the full id of the newest commit>"}');
     }
-    const known = this.settings.repos.get(repo.toLowerCase());
+    const known = repos.get(repo.toLowerCase());
     if (!known) throw new NotMerged("this repository is not on the gate's list");
-    return { ...known, number: Number(number), commit, app: this.settings.app, person: this.settings.person };
+    return { ...known, number: Number(number), commit, app, person };
   }
 
   // Asks GitHub whether this pull request can be merged right now, and throws if
@@ -209,7 +218,7 @@ export class Merger {
       const { main, tree } = await this.inspect(repo, target);
       // Saved before anything on GitHub changes. If the gate stops after this,
       // the approval is used up, and nothing can merge from it a second time.
-      const spent = store.consumeForMerge(request.id, request.hash);
+      const spent = store.consume(request.id, request.hash);
       if (spent.result === "refused") throw new NotMerged(`the approval could not be used (${spent.reason})`);
       repo.deadline = Infinity; // each call still has its own limit
       // No title here: its author could close issues or skip a deploy with it.

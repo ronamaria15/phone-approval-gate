@@ -128,7 +128,7 @@ function resultOf(status, merge) {
     if (merge.startsWith("NOT merged: ")) return { kind: "problem", title: "Not merged" };
     if (merge.startsWith("NOT KNOWN whether it was merged: ")) return { kind: "problem", title: "Not known" };
     if (merge === "The merge is still running. Tap Try again in a few seconds.") return { kind: "problem", title: "Still merging", again: true };
-  } else if (status === "approved") return { kind: "good", title: "Approved", clear: true };
+  } else if (status === "approved") return { kind: "problem", title: "Approved, but no merge" };
   else if (status === "denied") return { kind: "denied", title: "Denied", clear: true };
   else if (status === "expired") return { kind: "problem", title: "Expired" };
   return { kind: "problem", title: "Not known", again: true };
@@ -241,7 +241,8 @@ async function show(data, before = "") {
     return say(before + "This page does not know what the gate's answer means.", resultOf());
   }
   const { status, action, summary, expires, now, merge, pull } = shown;
-  // Only the gate says that a request is a merge. Without that, the plain text is all.
+  // Only the gate says that a request is a merge. One from before the gate only
+  // merged has the plain text alone, and can only be denied (ADR 0019).
   const { heading, facts, exact, ask } = pull ?? { heading: "", facts: "", exact: action, ask: "" };
   expiresAt = Date.now() + expires - now; // the phone's clock may be wrong
   find("pull").hidden = !pull;
@@ -252,9 +253,13 @@ async function show(data, before = "") {
   showText("summary", summary);
   find("expires").textContent = "Expires: " + time(expires);
   find("buttons").hidden = status !== "pending";
+  find("approved").hidden = !pull; // the gate would refuse it
   find("request").hidden = false;
   wait();
   const mine = pressed.get(data.request);
+  if (status === "pending" && !pull) {
+    return say(before + "The gate only merges pull requests, so this request cannot be approved. Deny it, or let it expire.", { kind: "problem", title: "Cannot be approved" });
+  }
   if (status === "pending") {
     return say(before + "Nothing is decided until you press a button.", mine ? { kind: "problem", title: "Not recorded" } : {});
   }

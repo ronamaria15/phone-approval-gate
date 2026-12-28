@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ApprovalRequest } from "../approvals.js";
 import { pressHeader, start as startGate } from "./phone.js";
-import { CONFIG, REQUEST_CREDENTIAL, SECRET, SPEND_CREDENTIAL, simulate } from "./simulator.js";
+import { CONFIG, REQUEST_CREDENTIAL, SECRET, simulate } from "./simulator.js";
 
 const action = { type: "merge_pr", target: "o/r#1", params: {}, summary: "merge" };
 
@@ -48,7 +48,7 @@ test("the Worker stores a signed decision, and refuses and logs a forged one", a
   assert.deepEqual(await sql(state), approved);
   const rejected = { event: "rejected", actor_id: null, detail_json: '{"reason":"invalid signature"}' };
   const events = await sql(log);
-  assert.deepEqual(events.slice(1), [
+  assert.deepEqual(events.slice(2, -2), [
     ...Array(5).fill(rejected),
     { event: "decided", actor_id: "owner", detail_json: JSON.stringify({ decision: "approved", via: "phone", setup }) },
   ]);
@@ -63,7 +63,7 @@ test("the Worker stores a signed decision, and refuses and logs a forged one", a
 
 test("the deployed Worker answers nothing at any other address", async (t) => {
   const { press, callObject } = start(t, "deployed");
-  for (const path of ["/", "/create", "/check", "/consume", "/mcp/", "/spend/", "/decide/", "/test/create", "/test/sql", "/test/case"]) {
+  for (const path of ["/", "/create", "/check", "/consume", "/mcp/", "/spend", "/spend/", "/decide/", "/test/create", "/test/sql", "/test/case"]) {
     for (const method of ["GET", "POST"]) {
       assert.equal(await press(`https://gate.example${path}`, method), 404, `${method} ${path}`);
     }
@@ -76,8 +76,8 @@ test("the deployed Worker answers nothing at any other address", async (t) => {
 });
 
 // The other tests use a bundle with extra calls. This one checks that asking
-// and spending also work in the exact file that will be deployed.
-test("the deployed Worker offers its tools and answers a spend", async (t) => {
+// also works in the exact file that will be deployed.
+test("the deployed Worker offers its tools", async (t) => {
   const { mf } = start(t, "deployed");
   const post = async (path: string, credential: string, body: unknown) => (await mf.dispatchFetch(`https://gate.example${path}`, {
     method: "POST",
@@ -86,11 +86,10 @@ test("the deployed Worker offers its tools and answers a spend", async (t) => {
   })).json() as Promise<any>;
   const { result } = await post("/mcp", REQUEST_CREDENTIAL, { jsonrpc: "2.0", id: 1, method: "tools/list" });
   assert.deepEqual(result.tools.map((tool: { name: string }) => tool.name), ["request_approval", "check_approval"]);
-  assert.deepEqual(await post("/spend", SPEND_CREDENTIAL, { request_id: "nope", hash: "x" }), { result: "refused", reason: "not_found" });
 });
 
 const without = (name: string) => Object.fromEntries(Object.entries(CONFIG).filter(([key]) => key !== name));
-const SECRETS = ["WEBHOOK_SECRET", "REQUEST_CREDENTIAL", "SPEND_CREDENTIAL", "OWNER_CREDENTIAL"];
+const SECRETS = ["WEBHOOK_SECRET", "REQUEST_CREDENTIAL", "OWNER_CREDENTIAL"];
 const badConfigs: [string, Record<string, string>, string][] = [
   ...SECRETS.flatMap((name): [string, Record<string, string>, string][] => [
     [`${name} is missing`, without(name), name],
@@ -99,12 +98,12 @@ const badConfigs: [string, Record<string, string>, string][] = [
   ]),
   // A stray newline would make two equal secrets look different.
   ["a credential ends in a newline", { ...CONFIG, REQUEST_CREDENTIAL: `${SECRET}\n` }, "REQUEST_CREDENTIAL"],
-  // Sharing a value would let an agent spend, sign its own approval, or set up
-  // a phone of its own.
+  // Sharing a value would let an agent sign its own approval, or set up a phone of its own.
   ...SECRETS.flatMap((name, i) => SECRETS.slice(i + 1).map((other): [string, Record<string, string>, string] =>
     [`${other} is the same as ${name}`, { ...CONFIG, [other]: CONFIG[name] }, "different"])),
   ["PUBLIC_BASE_URL is missing", without("PUBLIC_BASE_URL"), "PUBLIC_BASE_URL"],
-  ["PUBLIC_BASE_URL is not HTTPS", { ...CONFIG, PUBLIC_BASE_URL: "http://gate.example" }, "PUBLIC_BASE_URL"],
+  ...["http://gate.example", "", "gate.example", "https://user:pass@gate.example", "https://gate.example/path"].map((PUBLIC_BASE_URL): [string, Record<string, string>, string] =>
+    [`PUBLIC_BASE_URL is "${PUBLIC_BASE_URL}"`, { ...CONFIG, PUBLIC_BASE_URL }, "PUBLIC_BASE_URL"]),
 ];
 
 test("the Worker refuses everything when a secret is missing, weak, or shared", async (t) => {
@@ -125,7 +124,7 @@ test("the Worker refuses everything when a secret is missing, weak, or shared", 
       assert.equal(await bad.press("https://gate.example/setup", "GET"), 503);
       const health = await bad.mf.dispatchFetch("https://gate.example/health");
       assert.equal((await health.json() as { status: string }).status, "not configured");
-      for (const [path, credential] of [["/mcp", bindings.REQUEST_CREDENTIAL], ["/spend", bindings.SPEND_CREDENTIAL]]) {
+      for (const [path, credential] of [["/mcp", bindings.REQUEST_CREDENTIAL], ["/setup/list", bindings.OWNER_CREDENTIAL]]) {
         const res = await bad.mf.dispatchFetch(`https://gate.example${path}`, {
           method: "POST",
           headers: { Authorization: `Bearer ${(credential ?? "").trim()}` },

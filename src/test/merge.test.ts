@@ -8,13 +8,12 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readPrivateKey } from "../github.js";
 import { describePull, readMergeSettings } from "../merge.js";
-import { APP_ID, APP_KEY, EMAIL, fakeGitHub } from "./fake-github.js";
+import { APP_ID, APP_KEY, EMAIL, fakeGitHub, MERGE } from "./fake-github.js";
 import { phoneOf, start } from "./phone.js";
-import { COMMIT, CONFIG, SPEND_CREDENTIAL } from "./simulator.js";
+import { COMMIT, CONFIG } from "./simulator.js";
 
 // Merging after approval (ADR 0013 and ADR 0014), against a stand-in for GitHub.
 type GitHub = ReturnType<typeof fakeGitHub>;
-const MERGE = { GITHUB_APP_ID: APP_ID, GITHUB_APP_PRIVATE_KEY: APP_KEY, MERGE_REPOS: "Owner-1/My.repo: test", MERGE_NAME: "The Owner", MERGE_EMAIL: EMAIL };
 const ENDED = "SELECT detail_json FROM events WHERE event = 'merge_ended' ORDER BY seq";
 
 function gateFor(t: TestContext, github: GitHub, { bindings = {}, dataDir }: { bindings?: Record<string, string>; dataDir?: string } = {}) {
@@ -69,7 +68,7 @@ for (const format of ["sha256", "sha1"]) {
     assert.deepEqual((await gate.sql("SELECT event FROM events WHERE event <> 'checked' ORDER BY seq")).map(({ event }) => event),
       ["requested", "merge_ready", "notified", "decided", "consumed", "merge_ended"]);
 
-    // Nothing makes it merge again: not a second press, and not another executor.
+    // Nothing makes it merge again: not a second press, and not an older main.
     assert.equal((await gate.decide(gate.read(), "approved")).text, "already approved");
     assert.equal(JSON.parse((await gate.view(gate.read())).text).merge, "MERGED into main.");
     github.git(["update-ref", "refs/heads/main", before]);
@@ -126,29 +125,29 @@ test("the heading and the link to Claude come only from the approved target, wha
   assert.equal(page.ready, false);
   assert.deepEqual(await gate.sql("SELECT status FROM requests"), [{ status: "pending" }]);
 
-  // A request of another kind that is opened next has nothing left of this one.
-  const other = await gate.ask({ target: `${github.name}#12`, summary: evil });
-  await phone.receive(gate.read());
-  await phone.tap(other.request_id);
-  // Both say the same words above, so wait for the text of this one.
-  for (let i = 0; i < 300 && !page.text.includes("run_command"); i++) await new Promise((resolve) => setTimeout(resolve, 10));
+  // An old request of another kind that is opened next has nothing left of this one.
+  const other = await gate.old({ type: "run_command", target: `${github.name}#12`, params: { command: "ls", args: [] }, summary: evil });
+  await phone.receive(gate.alertFor(other));
+  await phone.tap(other.id);
+  await page.until(/cannot be approved/);
   assert.match(page.text, /Type: "run_command"/);
   assert.deepEqual([page.pull, page.find.heading.textContent, page.find.facts.children.map((line: any) => line.textContent).join(""), page.find.ask.href], [null, "", "", ""]);
 });
 
 test("a request that the gate would not merge gets no heading and no link, even with the same words", async (t) => {
-  const gate = start(t); // merging is not set up
+  const gate = start(t);
   await gate.setUp();
-  const { request_id } = await gate.ask({ type: "merge_pr", target: "Owner-1/My.repo#12", params: { commit: "a".repeat(40) },
+  // From before merging was set up, so GitHub was never asked about it.
+  const request = await gate.old({ type: "merge_pr", target: "Owner-1/My.repo#12", params: { commit: "a".repeat(40) },
     summary: "Merge pull request #12 into main\nRepository: Owner-1/My.repo" });
   const phone = await phoneOf(gate);
-  await phone.receive(gate.read());
-  const page = await phone.tap(request_id);
-  await page.until(/^Nothing is decided/);
+  await phone.receive(gate.alertFor(request));
+  const page = await phone.tap(request.id);
+  await page.until(/cannot be approved/);
   assert.equal(page.pull, null);
   assert.equal(page.text, `Type: "merge_pr"\nTarget: "Owner-1/My.repo#12"\nParams: {"commit":"${"a".repeat(40)}"}`);
   assert.equal(page.find.summary.children.length, 1);
-  assert.ok(!("pull" in JSON.parse((await gate.view(gate.read())).text)));
+  assert.ok(!("pull" in JSON.parse((await gate.view(gate.alertFor(request))).text)));
 });
 
 test("a target or commit that is not exactly right gets no heading and no link", () => {
@@ -483,60 +482,35 @@ test("the page shows a merge that still runs, and its end after another try", as
   assert.deepEqual([page.verdict, page.countdown], ["good: Merged", null]); // looked at, not pressed here
 });
 
-test("an approval for the gate's merge cannot be used elsewhere, and no other approval merges", async (t) => {
+test("many attempts to use one approval at once merge once, and the rest are refused and logged", async (t) => {
   const github = fakeGitHub(t);
   const gate = gateFor(t, github);
   await gate.setUp();
-  const commit = github.open(1);
-  const spend = async (request_id: string, hash: string, command_only?: true) => JSON.parse((await gate.send("/spend",
-    { Authorization: `Bearer ${SPEND_CREDENTIAL}` }, { request_id, hash, command_only })).text);
-  const asked = await gate.askMerge(1, commit);
-  // Tried while the merge is on its way, when the approval is there and unused.
+  const spends = async (id: string) => Promise.all(Array.from({ length: 10 }, async () => (await gate.callObject("/test/spend", id)).json() as Promise<{ result: string; reason?: string }>));
+  const used = { result: "refused", reason: "already_consumed" };
+  const log = (id: string) => gate.sql(`SELECT event, COUNT(*) AS n FROM events WHERE request_id = '${id}' AND event IN ('consumed', 'refused') GROUP BY event`);
+
+  // Ten presses, and ten more spends while the merge goes on.
+  const { request_id: first } = await gate.askMerge(1, github.open(1));
   const tries: unknown[] = [];
-  github.before = async ({ path }) => {
-    if (tries.length === 0 && path.includes("/pulls/")) tries.push(await spend(asked.request_id, asked.hash), await spend(asked.request_id, asked.hash, true));
-  };
-  assert.match((await gate.decide(gate.read(), "approved")).text, /MERGED/);
-  assert.deepEqual(tries, Array(2).fill({ result: "refused", reason: "wrong_executor" }));
+  github.before = async ({ method, path }) => { if (method === "POST" && path.endsWith("/git/commits")) tries.push(...await spends(first)); };
+  const answers = await Promise.all(Array.from({ length: 10 }, () => gate.decide(gate.read(), "approved")));
+  assert.deepEqual(answers.map(({ status }) => status).sort(), [200, ...Array(9).fill(409)]);
+  assert.match(answers.find(({ status }) => status === 200)!.text, /MERGED into main\.$/);
+  assert.deepEqual(tries, Array(10).fill(used));
+  assert.deepEqual(await log(first), [{ event: "consumed", n: 1 }, { event: "refused", n: 10 }]);
+  assert.equal(github.git(["rev-list", "--count", "--merges", "main"]), "1");
 
-  // Another type with the same target and params is only an approval.
-  const calls = github.calls.length;
-  const head = github.open(2);
-  for (const type of ["run_command", "Merge_PR", "merge_pr "]) {
-    await gate.nextDay();
-    const other = await gate.ask({ type, target: "Owner-1/My.repo#2", params: { commit: head } });
-    assert.equal((await gate.decide(gate.read(), "approved")).text, "recorded: approved", type);
-    assert.deepEqual(await gate.check(other), { result: "approved" });
-    assert.equal((await spend(other.request_id, other.hash)).result, "consumed");
-  }
-  assert.equal(github.calls.length, calls);
+  // Ten at once on an approval that nobody has used.
+  const { request_id: second } = await gate.askMerge(2, github.open(2));
+  await gate.sql(`UPDATE requests SET status = 'approved', decided_at = ${Date.now()} WHERE id = '${second}'`);
+  const results = await spends(second);
+  assert.equal(results.filter(({ result }) => result === "consumed").length, 1);
+  assert.deepEqual(results.filter(({ result }) => result !== "consumed"), Array(9).fill(used));
+  assert.deepEqual(await log(second), [{ event: "consumed", n: 1 }, { event: "refused", n: 9 }]);
 });
 
-test("without the App's settings the gate works as before, and what was asked then never merges", async (t) => {
-  const dataDir = mkdtempSync(join(tmpdir(), "merge-test-"));
-  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
-  const github = fakeGitHub(t);
-  const commit = github.open(1);
-  const none = start(t, { github: github.answer, dataDir });
-  await none.setUp();
-  const ask = { type: "merge_pr", target: "Owner-1/My.repo#1", params: { commit } };
-  const [old, other] = [await none.ask(ask), await none.ask(ask)];
-  const [first, second] = none.pushes.map((push) => none.read(push));
-  assert.equal((await none.decide(first, "approved")).text, "recorded: approved");
-  assert.deepEqual(JSON.parse(await none.call("check_approval", { request_id: old.request_id, hash: old.hash })), { result: "approved" });
-  assert.deepEqual(JSON.parse((await none.send("/health", {}, undefined, "GET")).text), { status: "ok", commit: COMMIT });
-  const { text } = await none.send("/mcp", { Authorization: `Bearer ${CONFIG.REQUEST_CREDENTIAL}`, "Content-Type": "application/json", Accept: "application/json, text/event-stream" }, { jsonrpc: "2.0", id: 1, method: "tools/list" });
-  assert.doesNotMatch(text, /merges it by itself/);
-  await none.mf.dispose();
-
-  // The owner adds the settings. The phone and the waiting request are still there.
-  const gate = gateFor(t, github, { dataDir });
-  assert.equal((await gate.decide(second, "approved")).text, "recorded: approved");
-  assert.deepEqual(await gate.check(other), { result: "approved" });
-  assert.deepEqual(github.calls, []);
-});
-
-test("a wrong or partial setting stops only merging, and health says so", async (t) => {
+test("a wrong or partial setting stops every new request, and health says so", async (t) => {
   const github = fakeGitHub(t);
   const commit = github.open(1);
   const on = gateFor(t, github);
@@ -562,8 +536,10 @@ test("a wrong or partial setting stops only merging, and health says so", async 
     for (const value of Object.values(bindings)) assert.ok(value.length < 9 || !gate.logs.join().includes(value), name);
     assert.doesNotMatch(gate.logs.join(), /secret-key-part/);
     assert.match(await gate.call("request_approval", { type: "merge_pr", target: "Owner-1/My.repo#1", params: { commit }, summary: "s" }), /merging is not set up/);
-    await gate.ask(); // everything else goes on
-    assert.equal((await gate.decide(gate.read(), "approved")).text, "recorded: approved");
+    // What is there can still be read and denied.
+    const waiting = gate.alertFor(await gate.create());
+    assert.equal((await gate.view(waiting)).status, 200);
+    assert.equal((await gate.decide(waiting, "denied")).text, "recorded: denied");
   }));
   assert.deepEqual(github.calls, []);
 });
@@ -583,7 +559,7 @@ test("settings that go wrong after the question stop the merge", async (t) => {
   const other = gateFor(t, github, { dataDir, bindings: { MERGE_REPOS: "Owner-1/other: test" } });
   assert.match((await other.decide(first, "approved")).text, /NOT merged: this repository is not on the gate's list/);
   await other.mf.dispose();
-  const none = start(t, { github: github.answer, dataDir });
+  const none = start(t, { bindings: CONFIG, github: github.answer, dataDir });
   assert.match((await none.decide(second, "approved")).text, /NOT merged: merging is not set up/);
   assert.equal(github.calls.length, calls);
 });
@@ -643,10 +619,10 @@ test("past the limit on new requests, GitHub is not asked, and the refusal is co
   const refused = async () => gate.sql("SELECT place, reason, count FROM refusals");
   const args = { type: "merge_pr", target: "Owner-1/My.repo#1", params: { commit }, summary: "s", idempotency_key: "one-attempt" };
   const first = JSON.parse(await gate.call("request_approval", args));
-  for (let i = 0; i < 3; i++) await gate.ask();
+  for (let i = 0; i < 3; i++) await gate.create();
 
   // The limit is reached while GitHub is asked: it is checked again at the end.
-  github.before = async ({ path }) => { if (path.includes("/pulls/")) { github.before = undefined; await gate.ask(); } };
+  github.before = async ({ path }) => { if (path.includes("/pulls/")) { github.before = undefined; await gate.create(); } };
   assert.match(await gate.askText(1, commit), /^too many new requests/);
   assert.deepEqual(await refused(), [{ place: "mcp", reason: "too_many_requests", count: 1 }]);
 

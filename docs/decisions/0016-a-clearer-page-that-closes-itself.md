@@ -1,6 +1,6 @@
 # 0016: A clearer approval page that closes itself
 
-- **Status:** Accepted when the owner merges this
+- **Status:** Accepted when the owner merges this. Since ADR 0019, "approved without a merge" is no longer a clear result, so the page stays open for it.
 - **Date:** 2026-12-28
 
 ## Context

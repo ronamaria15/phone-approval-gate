@@ -14,6 +14,28 @@ export const APP_KEY = privateKey.export({ type: "pkcs1", format: "pem" }) as st
 export const APP_ID = "Iv23liTestTestTest";
 export const EMAIL = "owner@example.com";
 const ACTIONS = 15368;
+// The settings for merging in the repository that both stand-ins have.
+export const MERGE = { GITHUB_APP_ID: APP_ID, GITHUB_APP_PRIVATE_KEY: APP_KEY, MERGE_REPOS: "Owner-1/My.repo: test", MERGE_NAME: "The Owner", MERGE_EMAIL: EMAIL };
+
+// The small stand-in, for tests that are not about GitHub: every pull request has
+// the newest commit HEAD and is ready, and every merge works.
+export const HEAD = "a".repeat(40);
+export async function readyGitHub(request: Request): Promise<Response> {
+  const { pathname } = new URL(request.url);
+  const [main, trial, merge] = ["1", "2", "3"].map((digit) => digit.repeat(40));
+  const pull = /\/pulls\/(\d+)$/.exec(pathname)?.[1];
+  const commit = (sha: string) => ({ sha, tree: { sha: main }, parents: [{ sha: main }, { sha: HEAD }] });
+  if (pathname.endsWith("/installation")) return Response.json({ id: 1 });
+  if (pathname.endsWith("/access_tokens")) return Response.json({ token: "t" }, { status: 201 });
+  if (pull) return Response.json({ number: Number(pull), title: "A title", state: "open", draft: false, merged: false, changed_files: 1, mergeable: true,
+    merge_commit_sha: trial, head: { sha: HEAD, repo: { id: 1 } }, base: { ref: "main", repo: { id: 1 } } });
+  if (pathname.endsWith("/check-runs")) return Response.json({ total_count: 1,
+    check_runs: [{ id: 1, name: "test", head_sha: HEAD, status: "completed", conclusion: "success", app: { id: ACTIONS } }] });
+  if (pathname.includes("/compare/")) return Response.json({ status: "diverged" });
+  if (request.method === "POST") return Response.json(commit(merge), { status: 201 });
+  if (request.method === "PATCH") return Response.json({ object: { sha: merge } });
+  return Response.json(pathname.endsWith("/ref/heads/main") ? { object: { sha: main } } : commit(trial));
+}
 
 interface Pull { branch: string; title: string; state: string; draft: boolean; base: string; fork: boolean; conflict: boolean; files: number; stale?: boolean; trial?: { main: string; head: string; id: string } }
 export interface Run { name: string; head_sha: string; id?: number; status?: string; conclusion?: string | null; app?: { id: number } }
