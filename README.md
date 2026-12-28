@@ -83,7 +83,7 @@ The hosted gate can merge by itself, with its own GitHub App. The agent asks wit
 2. The page on the phone shows the request, and what GitHub says about it.
 3. After Approve, the gate checks again, spends the approval, and merges. The page says how it ended, and `check_approval` says it in `merge`: merged, not merged and why, or not known, if GitHub's answer was lost.
 
-The merge commit has the owner's name and email. `/spend` refuses such an approval, with the reason `wrong_executor`. On a private repository on GitHub's free plan, nothing stops someone with write access from merging around the gate (ADR 0013).
+The merge commit has the owner's name and email. `/spend` refuses such an approval, with the reason `wrong_executor`. On a private repository on GitHub's free plan, nothing stops someone with write access from merging around the gate (ADR 0013). This repository is public, and a rule lets only the gate change `main` (Part 10 of [docs/SETUP.md](docs/SETUP.md)).
 
 ## Configuration
 
