@@ -131,7 +131,7 @@ const problems: [string, RegExp, (github: GitHub, commit: string) => void][] = [
     github.before = ({ path }) => { if (path.includes("/pulls/")) github.pulls.get(1)!.trial = undefined; };
   }],
   // The real GitHub kept showing the old trial for more than a minute after another merge.
-  ["a trial merge that stays on an older main", /main has moved since GitHub last tried this merge\. Merge main into the branch, wait for the checks/, (github, commit) => {
+  ["a trial merge that stays on an older main", /main has moved since GitHub last tried this merge\. Merge main into the branch, wait for the checks, then ask again/, (github, commit) => {
     const pull = github.pulls.get(1)!, old = github.main();
     pull.trial = { main: old, head: commit, id: github.git(["commit-tree", `${commit}^{tree}`, "-p", old, "-p", commit, "-m", "trial"]) };
     github.push("main");

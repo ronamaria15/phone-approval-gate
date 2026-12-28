@@ -353,7 +353,7 @@ Ask Claude for three harmless pull requests, such as a corrected word. **Approve
 2. **Deny.** Press **Deny** for the second. It stays open.
 3. **A newer commit.** Ask for the third, but do not answer. Let Claude push one more commit to it. Then press **Approve**. The page should say **NOT merged: the pull request has another newest commit**.
 
-After the first merge, wait until `/health` shows the new commit before you go on.
+After the first merge, wait until `/health` shows the new commit. Then let Claude merge `main` into the other two and wait for their checks, because GitHub may not try them again by itself.
 
 ### If a merge does not happen
 

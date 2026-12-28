@@ -117,8 +117,8 @@ export class Merger {
   private async inspect(repo: Repository, { number, commit, checks }: ReturnType<Merger["targetOf"]>) {
     const passed = Promise.all(checks.map((name) => repo.requireCheck(commit, name)));
     passed.catch(() => {}); // it is awaited below, unless something else fails first
-    let reason = "GitHub has not finished checking for conflicts";
     for (;;) {
+      let reason = "GitHub has not finished checking for conflicts";
       const [pull, main] = await Promise.all([repo.pull(number), repo.main()]);
       const no = pull.number !== number ? "GitHub gave an unexpected answer"
         : pull.merged ? "the pull request is already merged"
