@@ -20,7 +20,13 @@ const PAGE = `<!doctype html>
 <button id="again" type="button" hidden>Try again</button>
 </header>
 <div id="request" hidden>
-<h2>Exactly what you would approve</h2>
+<section id="pull" hidden>
+<h2 id="heading"></h2>
+<div id="facts" class="text"></div>
+<a id="ask" target="_blank" rel="noopener noreferrer">Ask Claude about this</a>
+<p>Opens Claude, with your own plan. Its answer can be wrong, and it decides nothing. Only the buttons on this page do.</p>
+</section>
+<h2>Exact details</h2>
 <div id="action" class="text"></div>
 <h2>The agent's own words, which may be wrong</h2>
 <div id="summary" class="text"></div>
@@ -68,10 +74,14 @@ h2 { font-size: .9rem; margin: 0 0 .4rem; color: var(--soft); }
 .text { background: var(--box); border: 1px solid var(--line); border-radius: .7rem; padding: 0 .8rem; margin-bottom: 1.1rem; font: .95rem/1.45 monospace; }
 .text div { padding: .5rem 0 .5rem 2em; text-indent: -2em; white-space: break-spaces; overflow-wrap: anywhere; }
 .text div + div { border-top: 1px solid var(--line); }
+#heading { font-size: 1.3rem; line-height: 1.25; margin-bottom: .8rem; color: var(--ink); }
+#facts { font: inherit; }
 #summary { border-style: dashed; }
 #expires { margin: 0 0 1.1rem; }
-#buttons p { margin: .9rem 0 0; font-size: .9rem; color: var(--soft); }
-button { display: block; width: 100%; min-height: 3.2rem; padding: .6rem 1rem; margin-top: .8rem; font: inherit; font-weight: 600; border: 1px solid; border-radius: .8rem; background: transparent; color: inherit; }
+#buttons p, #pull p { margin: .9rem 0 0; font-size: .9rem; color: var(--soft); }
+#pull p { margin: .6rem 0 1.6rem; }
+button, #ask { display: block; width: 100%; min-height: 3.2rem; padding: .6rem 1rem; margin-top: .8rem; font: inherit; font-weight: 600; border: 1px solid; border-radius: .8rem; background: transparent; color: inherit; }
+#ask { padding: .8rem 1rem; text-align: center; text-decoration: none; }
 #approved, #denied { min-height: 3.8rem; font-size: 1.2rem; border: 0; color: #fff; }
 #approved { background: #0b6b2e; }
 #denied { background: #a01818; }
@@ -97,6 +107,9 @@ const time = (at) => new Date(at).toLocaleString();
 // so it is only ever here and in the alert, never in an address or in storage.
 let current = null;
 const sending = new Set(); // the requests whose answers are on their way
+// The owner's last answer to each request. If another one counted, every later
+// look at the request must say so, and not show that one as a success.
+const pressed = new Map();
 let expiresAt = 0; // when the request on the screen expires, by this phone's clock
 let ready, expiry; // timers
 
@@ -196,9 +209,8 @@ document.addEventListener("visibilitychange", wait);
 addEventListener("focus", wait);
 addEventListener("blur", wait);
 
-// Puts one request on the screen. This decides nothing. "pressed" is the answer
-// that the owner just gave, if the gate did not take it.
-async function show(data, before = "", pressed = null) {
+// Puts one request on the screen. This decides nothing.
+async function show(data, before = "") {
   keepOpen();
   if (sending.has(data.request)) {
     if (data.request !== current.request) {
@@ -211,7 +223,7 @@ async function show(data, before = "", pressed = null) {
   find("request").hidden = true;
   wait();
   find("again").hidden = true;
-  find("again").onclick = () => show(data);
+  find("again").onclick = () => show(data, before);
   say(before + "Loading the request.");
   listOthers();
   const answer = await call("/approve/show", data, data.view).catch(() => null);
@@ -228,21 +240,28 @@ async function show(data, before = "", pressed = null) {
     find("again").hidden = false;
     return say(before + "This page does not know what the gate's answer means.", resultOf());
   }
-  const { status, action, summary, expires, now, merge } = shown;
+  const { status, action, summary, expires, now, merge, pull } = shown;
+  // Only the gate says that a request is a merge. Without that, the plain text is all.
+  const { heading, facts, exact, ask } = pull ?? { heading: "", facts: "", exact: action, ask: "" };
   expiresAt = Date.now() + expires - now; // the phone's clock may be wrong
-  showText("action", action);
+  find("pull").hidden = !pull;
+  find("heading").textContent = heading;
+  showText("facts", facts);
+  find("ask").href = ask;
+  showText("action", exact);
   showText("summary", summary);
   find("expires").textContent = "Expires: " + time(expires);
   find("buttons").hidden = status !== "pending";
   find("request").hidden = false;
   wait();
+  const mine = pressed.get(data.request);
   if (status === "pending") {
-    return say(before + "Nothing is decided until you press a button.", pressed ? { kind: "problem", title: "Not recorded" } : {});
+    return say(before + "Nothing is decided until you press a button.", mine ? { kind: "problem", title: "Not recorded" } : {});
   }
   const result = resultOf(status, merge);
   say(before + (ENDED[status] ?? "This page does not know how it ended.") + (merge ? " " + merge : ""),
     // Never the color of a success after the owner pressed the other button.
-    pressed && pressed !== status ? { kind: "problem", title: "Already " + status } : result);
+    mine && mine !== status ? { kind: "problem", title: "Already " + status } : result);
   find("again").hidden = !result.again;
   if (!result.again) await end(data);
 }
@@ -257,6 +276,7 @@ async function press(decision) {
   if (find(decision).disabled) return;
   const data = current;
   sending.add(data.request);
+  pressed.set(data.request, decision);
   wait();
   say("Sending your answer. If it starts a merge, this can take half a minute.", { title: "Sending" });
   scrollTo(0, 0); // the result shows at the top
@@ -267,12 +287,14 @@ async function press(decision) {
   const [first, ...more] = answer && answer.ok ? answer.text.split("\n") : [];
   const recorded = first === "recorded: " + decision;
   const result = recorded ? resultOf(decision, more.length > 0 ? more.join("\n") : undefined)
-    : { kind: "problem", title: answer && !answer.ok ? "Not recorded" : "Not known" };
+    : { kind: "problem", title: answer && !answer.ok && answer.status < 500 ? "Not recorded" : "Not known" };
   const text = !answer
     ? "The gate did not answer, so it may not have your answer. Check the connection and press again. Only one answer can count."
     : recorded ? [ENDED[decision], ...more].join(" ")
     : answer.ok ? "This page does not know what the gate's answer means, so the gate may not have yours. Press again. Only one answer can count."
     : answer.status === 409 ? "This press changed nothing: " + answer.text + "."
+    // The gate records an answer before it merges, so an error can come after that.
+    : answer.status >= 500 ? "The gate had a problem, so it is not known whether it has your answer. Press again. Only one answer can count. If this is a merge, you can also look at the pull request on GitHub. It said: " + answer.text + " (status " + answer.status + ")."
     : "NOT RECORDED: " + answer.text + " (status " + answer.status + ").";
   if (current !== data) {
     // The owner has opened another request, and this must not be lost.
@@ -280,7 +302,7 @@ async function press(decision) {
     item.textContent = "Your answer to the request that expires " + time(data.expires) + ": " + text;
     find("earlier").append(item);
   } else if (answer && answer.status === 409) {
-    return show(data, text + " ", decision); // it was answered before, or expired, or the setup is not active
+    return show(data, text + " "); // it was answered before, or expired, or the setup is not active
   } else {
     say(text, result);
     find("buttons").hidden = recorded;

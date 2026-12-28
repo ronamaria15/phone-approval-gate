@@ -253,6 +253,19 @@ test("the page's files hold no secret, load nothing from outside, and are never 
   assert.equal((await signed("/approve/show", {})).status, 403);
 });
 
+test("the page has the readable part first, and the link to Claude far from the buttons", async (t) => {
+  const { text } = await start(t).send("/approve", {}, undefined, "GET");
+  const order = ["pull", "heading", "facts", "ask", "action", "summary", "expires", "approved", "denied"];
+  const found = [...text.matchAll(/ id="(\w+)"/g)].map(([, id]) => id).filter((id) => order.includes(id));
+  assert.deepEqual(found, order);
+  // It is an ordinary link to a new tab, which gets no handle on this page and no address of it.
+  assert.match(text, /<a id="ask" target="_blank" rel="noopener noreferrer">Ask Claude about this<\/a>/);
+  assert.match(text, /can be wrong/);
+  // True before and after the answer.
+  assert.match(text, /<h2>Exact details<\/h2>/);
+  assert.doesNotMatch(text, /would approve/);
+});
+
 test("tapping the alert opens the page with the whole request, and the answer is recorded once", async (t) => {
   const gate = start(t);
   await gate.setUp();
@@ -354,7 +367,7 @@ test("a press that fails is shown, and can be tried again", async (t) => {
   await page.until(/^Nothing is decided/);
 
   for (const [answer, says] of [
-    [async () => new Response("the gate is busy", { status: 503 }), /^NOT RECORDED: the gate is busy \(status 503\)\.$/],
+    [async () => new Response("the gate is busy", { status: 503 }), /^The gate had a problem, so it is not known whether it has your answer\. Press again\. .* It said: the gate is busy \(status 503\)\.$/],
     [async () => { throw new TypeError("offline"); }, /^The gate did not answer, so it may not have your answer/],
   ] as const) {
     phone.network.answer = answer;
@@ -554,7 +567,8 @@ test("any result that is not clear is shown as a problem, and the page stays", a
     ["recorded: denied", 200, "Not known"], // to a press on Approve
     [reason, 200, "Not known"],
     ["", 200, "Not known"],
-    [MERGED, 503, "Not recorded"],
+    [MERGED, 503, "Not known"], // the gate records the answer before it merges
+    [MERGED, 500, "Not known"],
     [MERGED, 403, "Not recorded"],
     [null, 0, "Not known"],
   ] as const) {
@@ -570,6 +584,35 @@ test("any result that is not clear is shown as a problem, and the page stays", a
     await page.seconds(20);
     assert.equal(page.closed, 0, name);
   }
+});
+
+test("a press that lost against another answer never turns into a success", async (t) => {
+  const view = (merge: Parameters<typeof describeMerge>[0]) => async () => new Response(JSON.stringify(
+    { status: "approved", merge: describeMerge(merge), action: "a", summary: "s", expires: Date.now() + 60_000, now: Date.now() }));
+  const refused = async () => new Response("already approved", { status: 409 });
+  const offline = async () => { throw new TypeError("offline"); };
+  const lost = ["problem: Already approved", null];
+
+  for (const [first, title] of [[view({ result: "running" }), "Already approved"], [offline, "No answer"]] as const) {
+    const { page, phone } = await openPage(t);
+    const replies = [refused, first, view({ result: "merged" })];
+    phone.network.answer = () => replies.shift()!();
+    await page.press("denied");
+    assert.deepEqual([page.verdict, page.find.again.hidden], [`problem: ${title}`, false]);
+    await page.find.again.onclick();
+    assert.deepEqual([page.verdict, page.countdown], lost);
+    assert.equal(page.status, "This press changed nothing: already approved. Recorded: APPROVED. MERGED into main.");
+  }
+
+  // The same if the owner opens the request again by its alert.
+  const { page, phone } = await openPage(t);
+  const [{ data }] = phone.alerts();
+  const replies = [refused, offline, view({ result: "merged" })];
+  phone.network.answer = () => replies.shift()!();
+  await page.press("denied");
+  await phone.tap(data.request);
+  await page.until(/^Recorded: APPROVED\. MERGED/);
+  assert.deepEqual([page.verdict, page.countdown], lost);
 });
 
 test("a request that was only looked at never closes the page", async (t) => {

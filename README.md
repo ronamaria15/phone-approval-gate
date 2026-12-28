@@ -133,7 +133,7 @@ If the gate cannot be reached, takes longer than 15 seconds, redirects, or answe
 The hosted gate can merge by itself, with its own GitHub App. The agent asks with the type `merge_pr`, a target such as `owner/repo#14`, and the params `{"commit": "<the full id of the newest commit>"}`.
 
 1. The gate asks GitHub whether that pull request is ready: open, not a draft, not from a fork, into `main`, no conflict, this commit as its newest, and the checks that the settings name passed. If not, the owner is not asked.
-2. The page on the phone shows the request, and what GitHub says about it.
+2. The page on the phone shows which pull request it is and what GitHub says about it, then the exact details. **Ask Claude about this** opens your own Claude with a question about the pull request filled in. Its answer can be wrong, and it approves nothing (ADR 0016).
 3. After Approve, the gate checks again, spends the approval, and merges. The page says how it ended, and `check_approval` says it in `merge`: merged, not merged and why, or not known, if GitHub's answer was lost.
 
 The merge commit has the owner's name and email. `/spend` refuses such an approval, with the reason `wrong_executor`. On a private repository on GitHub's free plan, nothing stops someone with write access from merging around the gate (ADR 0013). This repository is public, and a rule lets only the gate change `main` (Part 10 of [docs/SETUP.md](docs/SETUP.md)).

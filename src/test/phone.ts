@@ -169,6 +169,11 @@ export async function phoneOf(gate: ReturnType<typeof start>) {
         await new Promise((resolve) => setImmediate(resolve));
       }
     }
+    // The readable part, which only a request that the gate would merge has.
+    get pull() {
+      const { pull, heading, facts, ask } = this.find;
+      return pull.hidden ? null : { heading: heading.textContent as string, facts: facts.children.map((line: any) => line.textContent as string), ask: ask.href as string };
+    }
     get text() { return this.find.action.children.map((line: any) => line.textContent).join("\n") as string; }
     async until(pattern: RegExp) {
       for (let i = 0; !pattern.test(this.status); i++) {
