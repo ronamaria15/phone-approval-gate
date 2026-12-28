@@ -8,7 +8,6 @@ import { readConfig, type WorkerSettings } from "./config.js";
 import { openDurableDatabase, type DurableStorage } from "./durable-db.js";
 import { createMcpServer } from "./mcp.js";
 import { describeMerge, MERGE_TIMES, Merger, readMergeSettings } from "./merge.js";
-import { NtfyNotifier } from "./notify.js";
 import { PhoneSetups } from "./phone-setups.js";
 import { handleSetup, isSetupPath, pageResponse } from "./setup.js";
 import { SETUP_FILES } from "./setup-page.js";
@@ -77,16 +76,15 @@ const placeOf = (pathname: string) =>
 const isApprovePath = (pathname: string) => pathname === "/approve/show" || Object.hasOwn(APPROVE_FILES, pathname);
 const PAGE_FILES = { ...SETUP_FILES, ...APPROVE_FILES };
 
-// What was signed, and the signature. ntfy's buttons have it in their address.
-// The page on the phone sends it in a header, "Authorization: Signed ...",
-// because an address can be kept somewhere, and because Chrome does not let
-// another site send this header. So each kind counts only where it belongs: a
-// setup named in an address is ignored, and the header always names one.
+// What was signed, and the signature. The page on the phone sends it in a header,
+// "Authorization: Signed ...", because an address can be kept somewhere, and
+// because Chrome does not let another site send this header. A signature in an
+// address never counts. The rest of such an address is read only so that the
+// refusal is logged on the request it names.
 function signedParams(request: Request): URLSearchParams {
   const signed = /^Signed (\S+)$/.exec(request.headers.get("Authorization") ?? "")?.[1];
   const params = new URLSearchParams(signed ?? new URL(request.url).search);
-  if (signed === undefined) params.delete("setup");
-  else if (!params.has("setup")) params.set("setup", "");
+  if (signed === undefined) params.delete("sig");
   return params;
 }
 
@@ -107,7 +105,7 @@ export class Gate {
   constructor(private state: { storage: DurableStorage; waitUntil(work: Promise<unknown>): void }, env: Env) {
     // The Worker checks this too. The object must not rely on its caller.
     this.config = readConfig(env);
-    this.mergeSettings = mergeSettingsOf(env, this.config);
+    this.mergeSettings = mergeSettingsOf(env);
     this.ownerId = env.OWNER_ID ?? "owner";
     this.commit = commitOf(env);
     const db = openDurableDatabase(state.storage, this.ownerId, env.OWNER_NAME ?? "Owner");
@@ -121,10 +119,9 @@ export class Gate {
     if (pathname === "/health") return new Response(this.commit);
     const { webhookSecret, requestCredential, spendCredential, ownerCredential } = this.config;
     const place = placeOf(pathname);
-    if ((place === "setup" || place === "approve") && ownerCredential === undefined) return new Response("not found", { status: 404 });
     if (protocol !== "https:") return this.refuseInsecure(request, place);
     if (place !== "decide" && place !== "approve") {
-      const no = this.refuseCaller(request, place, { mcp: requestCredential, spend: spendCredential, setup: ownerCredential! }[place]);
+      const no = this.refuseCaller(request, place, { mcp: requestCredential, spend: spendCredential, setup: ownerCredential }[place]);
       if (no) return no;
       const body = await readBody(request);
       if ("problem" in body) {
@@ -137,7 +134,6 @@ export class Gate {
       if (place === "spend") return this.spend(body.text);
       return handleSetup(pathname, body.text, {
         setups: this.setups,
-        channel: this.config.ntfy ? "ntfy" : "chrome",
         from: this.config.publicBaseUrl,
         limitMs: this.pushLimitMs,
         keepRunning: (work) => this.state.waitUntil(work),
@@ -146,8 +142,7 @@ export class Gate {
     }
     if (request.method !== "POST") return new Response("not found", { status: 404 });
     const params = signedParams(request);
-    // Once the owner has chosen Chrome, ntfy's links stop working (ADR 0009).
-    const isActive = (setup: string | undefined) => setup === undefined ? this.config.ntfy !== null : this.setups.active()?.id === setup;
+    const isActive = (setup: string) => this.setups.active()?.id === setup;
     const { status, message } = place === "approve"
       ? handleView(this.store, webhookSecret, params, isActive)
       : handleDecision(this.store, webhookSecret, params, this.ownerId, isActive);
@@ -181,7 +176,7 @@ export class Gate {
   // Whether this is any caller's working credential, whichever door it opens.
   private isCredential(given: string): boolean {
     const { requestCredential, spendCredential, ownerCredential } = this.config;
-    return [requestCredential, spendCredential, ownerCredential].some((known) => known !== undefined && same(given, known));
+    return [requestCredential, spendCredential, ownerCredential].some((known) => same(given, known));
   }
 
   // Anyone on the way can read what is sent without HTTPS. If that included a
@@ -211,9 +206,8 @@ export class Gate {
   // Each request gets its own MCP server, because the gate keeps its state in
   // the database and not in a session.
   private async mcp(request: Request, body: string): Promise<Response> {
-    const { ntfy, webhookSecret, publicBaseUrl } = this.config;
-    // One way or the other, and never the other when one fails (ADR 0009).
-    const notifier = ntfy ? new NtfyNotifier(ntfy) : new ChromeNotifier(this.setups, webhookSecret, publicBaseUrl, this.pushLimitMs);
+    const { webhookSecret, publicBaseUrl } = this.config;
+    const notifier = new ChromeNotifier(this.setups, webhookSecret, publicBaseUrl, this.pushLimitMs);
     const server = createMcpServer(this.store, notifier, console.error,
       this.mergeSettings === null ? null : new Merger(this.mergeSettings, this.mergeTimes));
     const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
@@ -254,11 +248,12 @@ async function health(env: Env, url: string): Promise<Response> {
     Response.json({ status, commit, ...(merging && { merging }) }, { status: code, headers: { "Cache-Control": "no-store" } });
   const config = configOf(env);
   if (!config) return answer(503, "not configured");
-  const mergeSettings = mergeSettingsOf(env, config);
+  const mergeSettings = mergeSettingsOf(env);
   if (mergeSettings !== null) merging = mergeSettings === "wrong" ? "off, because a setting is missing or wrong" : "on";
-  // Otherwise this address works, but every button on the phone goes elsewhere.
+  // Google is told PUBLIC_BASE_URL as the sender of each alert, so it must be the
+  // address that this gate really has.
   if (new URL(url).host !== new URL(config.publicBaseUrl).host) {
-    console.error("PUBLIC_BASE_URL is not the address that /health was opened at, so the phone's buttons go somewhere else");
+    console.error("PUBLIC_BASE_URL is not the address that /health was opened at, so the alerts give Google the wrong sender");
     return answer(503, "not at its own address");
   }
   try {
@@ -303,9 +298,9 @@ function configOf(env: Env): ReturnType<typeof readConfig> | null {
 }
 
 // A wrong setting for merging stops only that. The log names the setting.
-function mergeSettingsOf(env: Env, { ntfy }: ReturnType<typeof readConfig>) {
+function mergeSettingsOf(env: Env) {
   try {
-    return readMergeSettings(env, ntfy === null);
+    return readMergeSettings(env);
   } catch (err) {
     console.error(`${(err as Error).message}. Refusing every merge.`);
     return "wrong";
@@ -338,9 +333,8 @@ export default {
     if (request.method === "GET" && pathname === "/health") return health(env, request.url);
     if (request.method === "GET" && pathname === "/attack-check") return attackCheck(env);
 
-    const config = configOf(env);
-    if (!config) return new Response("gate is not configured", { status: 503 });
-    if ((isSetupPath(pathname) || isApprovePath(pathname)) && config.ownerCredential !== undefined) return page(request, env);
+    if (!configOf(env)) return new Response("gate is not configured", { status: 503 });
+    if (isSetupPath(pathname) || isApprovePath(pathname)) return page(request, env);
     if (!PATHS.includes(pathname) || (pathname === "/decide" && request.method !== "POST")) {
       return new Response("not found", { status: 404 });
     }

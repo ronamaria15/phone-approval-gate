@@ -27,7 +27,7 @@ If a task seems to need one of these relaxed, stop and ask the owner.
 - Record a design decision as the next numbered file in `docs/decisions/`, including the alternatives rejected.
 - A database change is a new numbered migration in `src/db.ts`. Never edit a migration that has shipped. Test the upgrade from the previous version.
 - In the server, write logs to stderr only. Stdout is the MCP channel.
-- Never commit secrets, a real ntfy topic, or `.db` files.
+- Never commit secrets or `.db` files.
 - Every commit must use the owner's email. Before the first commit in a session, run `git config user.name "Rona Maria Rodrigues"` and `git config user.email ronamaria15@gmail.com`. The `commit-email` check enforces this.
 
 ## Phone approval

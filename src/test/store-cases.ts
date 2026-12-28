@@ -38,9 +38,12 @@ const action: Action = {
 
 const secret = "s".repeat(32);
 
-function linkParams(id: string, decision: string, expires: number, key = secret) {
-  const sig = signDecision(key, id, decision, expires);
-  return new URLSearchParams({ request: id, decision, expires: String(expires), sig });
+// What the page on the phone sends, and the setup that is active in these cases.
+const PHONE = "phone1";
+const isActive = (setup: string) => setup === PHONE;
+function pressParams(id: string, decision: string, expires: number, key = secret) {
+  const sig = signDecision(key, id, decision, expires, PHONE);
+  return new URLSearchParams({ request: id, decision, expires: String(expires), setup: PHONE, sig });
 }
 
 // The approval rules.
@@ -295,7 +298,7 @@ test("only an approved, unexpired, exact match can be spent, and only once", (fr
 test("a valid button press records the decision and the approver", (fresh) => {
   const { store } = fresh();
   const req = store.create(action, 60_000);
-  const res = handleDecision(store, secret, linkParams(req.id, "approved", req.expiresAt), OWNER);
+  const res = handleDecision(store, secret, pressParams(req.id, "approved", req.expiresAt), OWNER, isActive);
   assert.equal(res.status, 200);
   assert.deepEqual(store.check(req.id, req.hash), { result: "approved" });
   assert.equal(store.get(req.id)?.approverId, OWNER);
@@ -304,7 +307,7 @@ test("a valid button press records the decision and the approver", (fresh) => {
 test("a forged signature is rejected, recorded, and changes nothing", (fresh) => {
   const { store, db } = fresh();
   const req = store.create(action, 60_000);
-  const res = handleDecision(store, secret, linkParams(req.id, "approved", req.expiresAt, "x".repeat(32)), OWNER);
+  const res = handleDecision(store, secret, pressParams(req.id, "approved", req.expiresAt, "x".repeat(32)), OWNER, isActive);
   assert.equal(res.status, 403);
   assert.deepEqual(store.check(req.id, req.hash), { result: "pending" });
   const events = db.all<{ event: string }>("SELECT event FROM events WHERE request_id = ? ORDER BY seq", req.id);
@@ -315,7 +318,7 @@ test("a press after expiry is rejected even with a valid signature", (fresh) => 
   const { store, clock } = fresh();
   const req = store.create(action, 60_000);
   clock.advance(60_000);
-  const res = handleDecision(store, secret, linkParams(req.id, "approved", req.expiresAt), OWNER);
+  const res = handleDecision(store, secret, pressParams(req.id, "approved", req.expiresAt), OWNER, isActive);
   assert.equal(res.status, 409);
   assert.deepEqual(store.check(req.id, req.hash), { result: "expired" });
 });
@@ -323,16 +326,16 @@ test("a press after expiry is rejected even with a valid signature", (fresh) => 
 test("a second press on a decided request does not change it", (fresh) => {
   const { store } = fresh();
   const req = store.create(action, 60_000);
-  handleDecision(store, secret, linkParams(req.id, "denied", req.expiresAt), OWNER);
-  const res = handleDecision(store, secret, linkParams(req.id, "approved", req.expiresAt), OWNER);
+  handleDecision(store, secret, pressParams(req.id, "denied", req.expiresAt), OWNER, isActive);
+  const res = handleDecision(store, secret, pressParams(req.id, "approved", req.expiresAt), OWNER, isActive);
   assert.equal(res.status, 409);
   assert.deepEqual(store.check(req.id, req.hash), { result: "denied" });
 });
 
 test("unknown decision values and unknown requests are rejected", (fresh) => {
   const { store } = fresh();
-  assert.equal(handleDecision(store, secret, linkParams("nope", "maybe", 1), OWNER).status, 400);
-  assert.equal(handleDecision(store, secret, linkParams("nope", "approved", 1), OWNER).status, 404);
+  assert.equal(handleDecision(store, secret, pressParams("nope", "maybe", 1), OWNER, isActive).status, 400);
+  assert.equal(handleDecision(store, secret, pressParams("nope", "approved", 1), OWNER, isActive).status, 404);
 });
 
 // A change and its audit event are saved together, or not at all (ADR 0005).
@@ -353,7 +356,7 @@ test("a decision that cannot be logged is not recorded", (fresh) => {
   const { store, db } = fresh();
   const req = store.create(action, 60_000);
   breakLog(db);
-  assert.throws(() => handleDecision(store, secret, linkParams(req.id, "approved", req.expiresAt), OWNER), /log is broken/);
+  assert.throws(() => handleDecision(store, secret, pressParams(req.id, "approved", req.expiresAt), OWNER, isActive), /log is broken/);
   assert.equal(store.get(req.id)?.status, "pending");
 });
 
@@ -488,7 +491,7 @@ test("a block that was not saved covers nothing", (fresh) => {
 test("forged decisions cannot fill the audit log or block the real one", (fresh) => {
   const { store, db } = fresh();
   const req = store.create(action, 60_000);
-  const press = (key: string) => handleDecision(store, secret, linkParams(req.id, "approved", req.expiresAt, key), OWNER).status;
+  const press = (key: string) => handleDecision(store, secret, pressParams(req.id, "approved", req.expiresAt, key), OWNER, isActive).status;
   for (let i = 0; i < 250; i++) assert.equal(press("x".repeat(32)), 403);
   // 100 one by one, then one that covers the rest of the day.
   assert.equal(db.all("SELECT seq FROM events WHERE event = 'rejected'").length, 101);
@@ -496,7 +499,7 @@ test("forged decisions cannot fill the audit log or block the real one", (fresh)
   assert.equal(press(secret), 200);
   // Pressing again is a different reason, so the flood does not hide it.
   assert.equal(press(secret), 409);
-  assert.equal(db.all(`SELECT seq FROM events WHERE detail_json = '{"reason":"already approved"}'`).length, 1);
+  assert.equal(db.all(`SELECT seq FROM events WHERE detail_json = '{"reason":"already approved","setup":"${PHONE}"}'`).length, 1);
 });
 
 test("refused spends cannot fill the audit log or block a good one", (fresh) => {
@@ -566,7 +569,7 @@ test("a flood of refused spends on one request does not hide an attack on anothe
 test("a flood of forged decisions on one request does not hide a forged one on another", (fresh) => {
   const { store, db } = fresh();
   const [a, b] = [1, 2].map(() => store.create(action, HOUR));
-  const press = (req: typeof a, key: string) => handleDecision(store, secret, linkParams(req.id, "approved", req.expiresAt, key), OWNER).status;
+  const press = (req: typeof a, key: string) => handleDecision(store, secret, pressParams(req.id, "approved", req.expiresAt, key), OWNER, isActive).status;
   for (let i = 0; i < 300; i++) press(a, "x".repeat(32));
   for (let i = 0; i < 50; i++) assert.equal(press(b, "x".repeat(32)), 403);
   assert.deepEqual(refusedEvents(db, b.id), [rest("invalid signature")]);
@@ -636,13 +639,12 @@ test("only the newest phone setup answers, and the log says which one did", (fre
 
 test("a changed secret ends the newest setup, and an older one never counts again", (fresh) => {
   const { db, clock } = fresh();
-  const open = (webhookSecret: string, owner?: string) => new PhoneSetups(db, { webhookSecret, ownerCredential: owner }, clock.now);
+  const open = (webhookSecret: string, ownerCredential: string) => new PhoneSetups(db, { webhookSecret, ownerCredential }, clock.now);
   open(secret, ownerCredential).add(phone("one"));
   assert.ok(open(secret, ownerCredential).active());
-  for (const [webhookSecret, owner] of [[secret, "n".repeat(32)], ["n".repeat(32), ownerCredential], [secret, undefined]] as const) {
+  for (const [webhookSecret, owner] of [[secret, "n".repeat(32)], ["n".repeat(32), ownerCredential]] as const) {
     assert.equal(open(webhookSecret, owner).active(), null);
   }
-  assert.throws(() => open(secret).add(phone("none")), /OWNER_CREDENTIAL/);
   assert.equal(open(secret, "n".repeat(32)).add(phone("two")), null);
   // With the first secret again, the first setup is still not the newest.
   assert.equal(open(secret, ownerCredential).active(), null);

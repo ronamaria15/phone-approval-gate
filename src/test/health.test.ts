@@ -34,12 +34,12 @@ const without = (name: string) => Object.fromEntries(Object.entries(CONFIG).filt
 
 // The health answer.
 
-test("the health answer names the version, and reveals no secret, setting, or topic", async (t) => {
+test("the health answer names the version, and reveals no secret or setting", async (t) => {
   const { get } = start(t, "deployed");
   const good = await get("/health");
   assert.deepEqual([good.status, good.json()], [200, { status: "ok", commit: COMMIT }]);
 
-  // At any other address, the buttons would go somewhere else (PUBLIC_BASE_URL).
+  // It must be opened at the address that it gives Google as the sender (PUBLIC_BASE_URL).
   const moved = start(t, "deployed", { bindings: { ...CONFIG, PUBLIC_BASE_URL: "https://elsewhere.example" } });
   const elsewhere = await moved.get("/health");
   assert.deepEqual([elsewhere.status, elsewhere.json()], [503, { status: "not at its own address", commit: COMMIT }]);
@@ -48,7 +48,7 @@ test("the health answer names the version, and reveals no secret, setting, or to
 
   // Without a secret the new version still says which one it is.
   const logs: string[] = [];
-  for (const name of ["WEBHOOK_SECRET", "REQUEST_CREDENTIAL", "SPEND_CREDENTIAL", "NTFY_TOPIC", "PUBLIC_BASE_URL"]) {
+  for (const name of ["WEBHOOK_SECRET", "REQUEST_CREDENTIAL", "SPEND_CREDENTIAL", "OWNER_CREDENTIAL", "PUBLIC_BASE_URL"]) {
     const bad = start(t, "deployed", { bindings: without(name) });
     const answer = await bad.get("/health");
     assert.deepEqual([answer.status, answer.json()], [503, { status: "not configured", commit: COMMIT }], name);

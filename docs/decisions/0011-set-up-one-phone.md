@@ -1,6 +1,6 @@
 # 0011: Set up one phone
 
-- **Status:** Accepted when the owner merges this
+- **Status:** Accepted when the owner merges this. ADR 0017 removes the signatures for ntfy (point 5).
 - **Date:** 2026-12-26
 
 ## Context

@@ -1,5 +1,4 @@
 import type { ApprovalRequest } from "./approvals.js";
-import type { Notifier } from "./notify.js";
 import type { PhoneSetups } from "./phone-setups.js";
 import { encryptPush, sendPush } from "./push.js";
 import { signDecision, signView } from "./sign.js";
@@ -13,6 +12,13 @@ export interface AlertData {
   view: string;
   approved: string;
   denied: string;
+}
+
+export interface Notifier {
+  // Without an error, the push was accepted. `setup` is the phone setup it was
+  // for. If this throws, callers show and log just the error's name, because its
+  // message could hold a secret.
+  notify(request: ApprovalRequest): Promise<{ setup?: string; error?: string }>;
 }
 
 // Tells the owner's phone, through Chrome, that a request is waiting.

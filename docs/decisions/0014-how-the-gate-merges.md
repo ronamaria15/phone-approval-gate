@@ -1,6 +1,6 @@
 # 0014: How the gate merges
 
-- **Status:** Accepted when the owner merges this
+- **Status:** Accepted when the owner merges this. ADR 0017 removes the setting in point 12.
 - **Date:** 2026-12-27
 - **Changes:** points 7 and 9 of ADR 0013, for a merge whose answer was lost (point 16 below)
 

@@ -14,18 +14,14 @@ export function sameHex(a: string, b: string): boolean {
   return x.length === y.length && timingSafeEqual(x, y);
 }
 
-// Each phone button carries a signature over the request, the decision, and
-// the expiry. A forged or altered link fails verification, so someone who
-// learns a request id still cannot approve it.
+// Each answer carries a signature over the phone setup, the request, the
+// decision, and the expiry. A forged or altered one fails verification, so
+// someone who learns a request id still cannot approve it.
 //
-// With `setup`, the signature belongs to one phone setup (ADR 0011). That text
-// ends with "]", and the one for ntfy always ends with a digit. So neither kind
-// can pass for the other, whatever a caller puts in the fields.
-export function signDecision(secret: string, requestId: string, decision: string, expiresAt: number, setup?: string): string {
-  return hmac(secret, setup === undefined
-    ? `${requestId}|${decision}|${expiresAt}`
-    : JSON.stringify(["phone setup", setup, requestId, decision, expiresAt]));
-}
+// The gate once signed a text without a setup, for ntfy, which always ended with
+// a digit. This one ends with "]", so an old signature cannot pass (ADR 0017).
+export const signDecision = (secret: string, requestId: string, decision: string, expiresAt: number, setup: string) =>
+  hmac(secret, JSON.stringify(["phone setup", setup, requestId, decision, expiresAt]));
 
 // Lets the page on the phone fetch the text of one request, and nothing else.
 // It covers another kind of list than the one above, so it can never pass for
@@ -39,7 +35,7 @@ export function verifyDecision(
   decision: string,
   expiresAt: number,
   signature: string,
-  setup?: string,
+  setup: string,
 ): boolean {
   return sameHex(signature, signDecision(secret, requestId, decision, expiresAt, setup));
 }

@@ -29,7 +29,7 @@ const MAX_CHECKS = 10; // each costs a call, and a request may make 50 on the Fr
 // Null means that the owner has not set up merging. Throws if a part is missing
 // or wrong. Errors name a setting and never show its value. The settings are
 // typed on a phone, so spaces and capital letters that it adds do not matter.
-export function readMergeSettings(env: WorkerSettings, chrome: boolean): MergeSettings | null {
+export function readMergeSettings(env: WorkerSettings): MergeSettings | null {
   if (NAMES.every((name) => env[name] === undefined)) return null;
   const read = <T>(name: typeof NAMES[number], rule: string, parse: (text: string) => T | null): T => {
     let value: T | null = null;
@@ -40,7 +40,7 @@ export function readMergeSettings(env: WorkerSettings, chrome: boolean): MergeSe
     return value;
   };
   const matching = (text: string, pattern: RegExp) => pattern.test(text) ? text : null;
-  const settings = {
+  return {
     app: {
       id: read("GITHUB_APP_ID", "the App's Client ID or App ID", (text) => matching(text.replace(/\s/g, ""), /^[A-Za-z0-9.]{1,64}$/)),
       key: read("GITHUB_APP_PRIVATE_KEY", "the whole text of the key file from GitHub", readPrivateKey),
@@ -51,9 +51,6 @@ export function readMergeSettings(env: WorkerSettings, chrome: boolean): MergeSe
     },
     repos: read("MERGE_REPOS", `like "owner/name: check, check; owner/other: check", with 1 to ${MAX_CHECKS} checks for each`, readRepos),
   };
-  // An ntfy message cannot show what GitHub says, nor that Approve merges.
-  if (!chrome) throw new Error("ALERTS must be chrome before the gate can merge");
-  return settings;
 }
 
 function readRepos(text: string): MergeSettings["repos"] | null {

@@ -20,8 +20,6 @@ const PAGE = `<!doctype html>
 <h2>Every setup, newest first</h2>
 <p>Enter the secret to see them. If there is one you did not make, someone else has your secret. Stop the gate, as the setup guide says.</p>
 <ul id="setups"></ul>
-<h2>How requests reach you</h2>
-<p id="channel">Enter the secret to see it.</p>
 <p id="worker"></p>
 <script src="/setup.js"></script>
 </html>
@@ -65,9 +63,6 @@ async function ask(path, secret, body) {
     item.textContent = (active ? "ACTIVE: " : "not active: ") + time(at) + " (" + id + ")";
     return item;
   }));
-  find("channel").textContent = answer.channel === "chrome"
-    ? "Through Chrome, on the phone whose setup is active."
-    : "Through ntfy. Setting up a phone does not change that. The setup guide says how to choose Chrome.";
   return answer;
 }
 
