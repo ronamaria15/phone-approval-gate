@@ -90,7 +90,7 @@ export function start(t: TestContext, { bindings = CHROME as Record<string, stri
 // worker and page script. The parts that a browser does were also tried by hand
 // in Chromium.
 export async function phoneOf(gate: ReturnType<typeof start>) {
-  const files = await Promise.all(["/setup-worker.js", "/approve.js"].map(async (path) => (await gate.send(path, {}, undefined, "GET")).text));
+  const files = await Promise.all(["/setup-worker.js", "/approve.js", "/approve"].map(async (path) => (await gate.send(path, {}, undefined, "GET")).text));
   let shown: { title: string; body: string; data: AlertData; close(): void }[] = [];
   const pages: Page[] = [];
   const network = { answer: null as null | (() => Promise<Response>), addresses: [] as string[] };
@@ -102,7 +102,7 @@ export async function phoneOf(gate: ReturnType<typeof start>) {
     },
     getNotifications: async () => shown,
   };
-  const element = (): any => ({ textContent: "", hidden: false, disabled: false, children: [] as any[],
+  const element = (hidden = false): any => ({ textContent: "", hidden, dataset: {}, disabled: false, children: [] as any[],
     replaceChildren(...items: any[]) { this.children = items; }, append(...items: any[]) { this.children.push(...items); } });
 
   class Page {
@@ -113,16 +113,18 @@ export async function phoneOf(gate: ReturnType<typeof start>) {
     private passed = 0;
     private now = () => Date.now() + this.passed;
     private listener: any = { onmessage: null, getRegistration: async () => registration };
-    find = Object.fromEntries(["request", "action", "summary", "expires", "buttons", "approved", "denied", "status", "again", "others", "earlier"].map((id) => [id, element()]));
+    closed = 0; // how often the page asked to be closed. Here Chrome never does it
+    // The elements that the page really has, hidden as in its file.
+    find = Object.fromEntries([...files[2].matchAll(/<[^>]* id="(\w+)"[^>]*>/g)].map(([tag, id]) => [id, element(/ hidden\b/.test(tag))]));
     constructor(private inFront = true) {
       pages.push(this);
       const page = this;
       const listen = (name: string, run: () => void) => { this.listeners[name] = run; };
       let last = 0;
       runInNewContext(files[1], {
-        document: { getElementById: (id: string) => this.find[id], createElement: element, addEventListener: listen,
+        document: { getElementById: (id: string) => this.find[id], createElement: () => element(), addEventListener: listen,
           get visibilityState() { return page.inFront ? "visible" : "hidden"; }, hasFocus: () => this.inFront },
-        addEventListener: listen,
+        addEventListener: listen, scrollTo: () => {}, close: () => { this.closed++; },
         // The clock of the phone. It goes on by itself, but its timers run only in pass().
         Date: class extends Date { static now() { return page.now(); } },
         setTimeout: (run: () => void, ms: number) => { this.timers.set(++last, { at: this.now() + ms, run }); return last; },
@@ -157,6 +159,21 @@ export async function phoneOf(gate: ReturnType<typeof start>) {
       await this.find[decision].onclick();
     }
     get status() { return this.find.status.textContent as string; }
+    // The result as the owner sees it at a glance: its color and its words.
+    get verdict() { return `${this.find.card.dataset.kind}: ${this.find.title.textContent}`; }
+    get countdown() { return this.find.closing.hidden ? null : this.find.left.textContent as string; }
+    // Seconds that go by one after another, as a countdown needs them.
+    async seconds(count: number) {
+      for (let i = 0; i < count; i++) {
+        this.pass(1000);
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+    }
+    // The readable part, which only a request that the gate would merge has.
+    get pull() {
+      const { pull, heading, facts, ask } = this.find;
+      return pull.hidden ? null : { heading: heading.textContent as string, facts: facts.children.map((line: any) => line.textContent as string), ask: ask.href as string };
+    }
     get text() { return this.find.action.children.map((line: any) => line.textContent).join("\n") as string; }
     async until(pattern: RegExp) {
       for (let i = 0; !pattern.test(this.status); i++) {

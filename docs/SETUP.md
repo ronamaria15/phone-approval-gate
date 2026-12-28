@@ -227,7 +227,7 @@ This is the full test. Nothing runs in it: the requests only ask, and wait for y
 
      The box below should say `Agent says: "This summary says something else"`. That is only what Claude wrote. Always decide by the first box.
    - Ask Claude to check the request now. It should say `pending`: opening the page decides nothing.
-   - Press **Approve**. The buttons are grey for the first second, so that a double tap cannot press one by accident. The page should say **Recorded: APPROVED**, and the alert should go away.
+   - Press **Approve**. The buttons are grey for the first second, so that a double tap cannot press one by accident. The top of the page should turn green and say **Recorded: APPROVED**, and the alert should go away. The page then closes after 10 seconds, unless you tap **Keep open**. If Chrome does not let it close, it says **Done. You can close this.**
    - Ask Claude to check it again. It should say `approved`.
 
 2. **Deny.** Send the same message with the summary `Second test`. Tap the alert and press **Deny**. The page should say **Recorded: DENIED**, and the check should say `denied`.
@@ -351,7 +351,7 @@ Each repository needs at least one check that GitHub Actions runs, and its main 
 
 Ask Claude for three harmless pull requests, such as a corrected word. **Approve also deploys the gate**, because `main` does. Start a new chat, so that Claude sees the new instructions.
 
-1. **Approve.** Say: `Use Phone gate to ask for the merge of pull request #...`. The page shows the repository, the number, the commit, and under them what GitHub says: the title, the number of files, and the checks. Compare them with the pull request. Then press **Approve**. Within half a minute the page should say **Recorded: APPROVED. MERGED into main.** Then look at the pull request on GitHub. It should show as merged, and the merge commit should have your name.
+1. **Approve.** Say: `Use Phone gate to ask for the merge of pull request #...`. The page shows the number and the repository, then what GitHub says: the title, the number of files, and the checks. Under **Exact details** is the commit. Compare them with the pull request. If you want an explanation first, tap **Ask Claude about this**, and send the question that is filled in. The answer can be wrong, and only the buttons on the page decide. Then press **Approve**. Within half a minute the page should say **Recorded: APPROVED. MERGED into main.** Then look at the pull request on GitHub. It should show as merged, and the merge commit should have your name.
 2. **Deny.** Press **Deny** for the second. It stays open.
 3. **A newer commit.** Ask for the third, but do not answer. Let Claude push one more commit to it. Then press **Approve**. The page should say **NOT merged: the pull request has another newest commit**.
 

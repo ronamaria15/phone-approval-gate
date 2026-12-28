@@ -1,7 +1,8 @@
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { createECDH } from "node:crypto";
 import { describeAction, describeSummary } from "../command.js";
+import { describeMerge } from "../merge.js";
 import { encryptPush } from "../push.js";
 import { signDecision, signView, verifyDecision } from "../sign.js";
 import { action, GATE, OWNER_CREDENTIAL, phoneOf, start } from "./phone.js";
@@ -252,6 +253,19 @@ test("the page's files hold no secret, load nothing from outside, and are never 
   assert.equal((await signed("/approve/show", {})).status, 403);
 });
 
+test("the page has the readable part first, and the link to Claude far from the buttons", async (t) => {
+  const { text } = await start(t).send("/approve", {}, undefined, "GET");
+  const order = ["pull", "heading", "facts", "ask", "action", "summary", "expires", "approved", "denied"];
+  const found = [...text.matchAll(/ id="(\w+)"/g)].map(([, id]) => id).filter((id) => order.includes(id));
+  assert.deepEqual(found, order);
+  // It is an ordinary link to a new tab, which gets no handle on this page and no address of it.
+  assert.match(text, /<a id="ask" target="_blank" rel="noopener noreferrer">Ask Claude about this<\/a>/);
+  assert.match(text, /can be wrong/);
+  // True before and after the answer.
+  assert.match(text, /<h2>Exact details<\/h2>/);
+  assert.doesNotMatch(text, /would approve/);
+});
+
 test("tapping the alert opens the page with the whole request, and the answer is recorded once", async (t) => {
   const gate = start(t);
   await gate.setUp();
@@ -353,7 +367,7 @@ test("a press that fails is shown, and can be tried again", async (t) => {
   await page.until(/^Nothing is decided/);
 
   for (const [answer, says] of [
-    [async () => new Response("the gate is busy", { status: 503 }), /^NOT RECORDED: the gate is busy \(status 503\)\.$/],
+    [async () => new Response("the gate is busy", { status: 503 }), /^The gate had a problem, so it is not known whether it has your answer\. Press again\. .* It said: the gate is busy \(status 503\)\.$/],
     [async () => { throw new TypeError("offline"); }, /^The gate did not answer, so it may not have your answer/],
   ] as const) {
     phone.network.answer = answer;
@@ -486,4 +500,230 @@ test("when the request expires, the open page says so and takes no press", async
   asleep.bring(true);
   await asleep.until(/^The time to answer is over\. The gate did not answer/);
   assert.equal(asleep.find.request.hidden, true);
+});
+
+// The result at a glance, and the page that closes itself (ADR 0016).
+
+// A page that shows a new request, and what the gate is made to answer to a press.
+async function openPage(t: TestContext, what = {}) {
+  const gate = start(t);
+  await gate.setUp();
+  const phone = await phoneOf(gate);
+  const receive = async (more = {}) => {
+    const { request_id } = await gate.ask({ ...what, ...more });
+    await phone.receive(gate.read());
+    return request_id;
+  };
+  const page = await phone.tap(await receive());
+  await page.until(/^Nothing is decided/);
+  assert.deepEqual([page.verdict, page.countdown], ["ask: Approve or deny", null]);
+  const answer = (text: string, status = 200) => { phone.network.answer = async () => new Response(text, { status }); };
+  return { gate, phone, page, receive, answer };
+}
+const MERGED = `recorded: approved\n${describeMerge({ result: "merged" })}`;
+
+test("after a clear result of the owner's own press, the page counts down and closes", async (t) => {
+  for (const [decision, text, verdict] of [
+    ["denied", null, "denied: Denied"],
+    ["approved", null, "good: Approved"],
+    ["approved", MERGED, "good: Merged"],
+  ] as const) {
+    const { page, answer } = await openPage(t);
+    if (text) answer(text);
+    await page.press(decision);
+    assert.deepEqual([page.verdict, page.countdown], [verdict, "This page closes in 10 seconds."]);
+    await page.seconds(1);
+    assert.equal(page.countdown, "This page closes in 9 seconds.");
+    await page.seconds(8);
+    assert.deepEqual([page.countdown, page.closed], ["This page closes in 1 second.", 0]);
+    await page.seconds(1);
+    // If the browser does not close it, the owner reads this.
+    assert.deepEqual([page.closed, page.countdown, page.find.keep.hidden], [1, "Done. You can close this.", true]);
+    await page.seconds(20);
+    assert.equal(page.closed, 1);
+  }
+});
+
+test("Keep open stops the countdown", async (t) => {
+  const { page } = await openPage(t);
+  await page.press("denied");
+  await page.seconds(9);
+  page.find.keep.onclick();
+  await page.seconds(20);
+  assert.deepEqual([page.verdict, page.countdown, page.closed], ["denied: Denied", null, 0]);
+});
+
+test("any result that is not clear is shown as a problem, and the page stays", async (t) => {
+  const reason = "MERGED into main."; // even if a reason had such words
+  for (const [text, status, title] of [
+    [`recorded: approved\n${describeMerge({ result: "not_merged", reason })}`, 200, "Not merged"],
+    [`recorded: approved\n${describeMerge({ result: "unknown", reason })}`, 200, "Not known"],
+    [`recorded: approved\n${describeMerge({ result: "running" })}`, 200, "Still merging"],
+    // Answers that this page does not know.
+    [`${MERGED} Or not.`, 200, "Not known"],
+    [`${MERGED}\n${reason}`, 200, "Not known"],
+    ["recorded: approved\n", 200, "Not known"],
+    ["recorded: approved, but", 200, "Not known"],
+    ["recorded: denied", 200, "Not known"], // to a press on Approve
+    [reason, 200, "Not known"],
+    ["", 200, "Not known"],
+    [MERGED, 503, "Not known"], // the gate records the answer before it merges
+    [MERGED, 500, "Not known"],
+    [MERGED, 403, "Not recorded"],
+    [null, 0, "Not known"],
+  ] as const) {
+    const { page, phone, answer } = await openPage(t);
+    if (text === null) phone.network.answer = async () => { throw new TypeError("offline"); };
+    else answer(text, status);
+    await page.press("approved");
+    const name = `${status} ${text}`;
+    assert.deepEqual([page.verdict, page.countdown], [`problem: ${title}`, null], name);
+    // Without a clear "recorded", the owner can press again.
+    assert.equal(page.find.buttons.hidden, status === 200 && text!.startsWith("recorded: approved\n"), name);
+    assert.equal(page.find.again.hidden, !/running|Or not|\nMERGED.*\n|\n$/.test(text ?? ""), name);
+    await page.seconds(20);
+    assert.equal(page.closed, 0, name);
+  }
+});
+
+test("a press that lost against another answer never turns into a success", async (t) => {
+  const view = (merge: Parameters<typeof describeMerge>[0]) => async () => new Response(JSON.stringify(
+    { status: "approved", merge: describeMerge(merge), action: "a", summary: "s", expires: Date.now() + 60_000, now: Date.now() }));
+  const refused = async () => new Response("already approved", { status: 409 });
+  const offline = async () => { throw new TypeError("offline"); };
+  const lost = ["problem: Already approved", null];
+
+  for (const [first, title] of [[view({ result: "running" }), "Already approved"], [offline, "No answer"]] as const) {
+    const { page, phone } = await openPage(t);
+    const replies = [refused, first, view({ result: "merged" })];
+    phone.network.answer = () => replies.shift()!();
+    await page.press("denied");
+    assert.deepEqual([page.verdict, page.find.again.hidden], [`problem: ${title}`, false]);
+    await page.find.again.onclick();
+    assert.deepEqual([page.verdict, page.countdown], lost);
+    assert.equal(page.status, "This press changed nothing: already approved. Recorded: APPROVED. MERGED into main.");
+  }
+
+  // The same if the owner opens the request again by its alert.
+  const { page, phone } = await openPage(t);
+  const [{ data }] = phone.alerts();
+  const replies = [refused, offline, view({ result: "merged" })];
+  phone.network.answer = () => replies.shift()!();
+  await page.press("denied");
+  await phone.tap(data.request);
+  await page.until(/^Recorded: APPROVED\. MERGED/);
+  assert.deepEqual([page.verdict, page.countdown], lost);
+});
+
+test("a request that was only looked at never closes the page", async (t) => {
+  const { gate, page, phone, receive } = await openPage(t);
+  // Another press counted first: what the page shows then is not its own.
+  await gate.decide(gate.read(), "approved");
+  await page.press("denied");
+  assert.match(page.status, /^This press changed nothing: already approved\. Recorded: APPROVED\.$/);
+  assert.deepEqual([page.verdict, page.countdown], ["problem: Already approved", null]);
+
+  const ends: [string, string, () => Promise<unknown>][] = [
+    ["approved", "good: Approved", () => gate.decide(gate.read(), "approved")],
+    ["denied", "denied: Denied", () => gate.decide(gate.read(), "denied")],
+    ["expired", "problem: Expired", () => gate.sql("UPDATE requests SET expires_at = 1 WHERE status = 'pending'")],
+  ];
+  for (const [status, verdict, end] of ends) {
+    const id = await receive();
+    await end();
+    const old = await phone.tap(id);
+    await old.until(status === "expired" ? /^It expired/ : new RegExp(`^Recorded: ${status.toUpperCase()}`));
+    await old.seconds(20);
+    assert.deepEqual([old.verdict, old.countdown, old.closed], [verdict, null, 0]);
+  }
+
+  // An answer to "show" that the page does not know has no buttons and no result.
+  for (const text of ["<html>", "null", "{}", JSON.stringify({ status: "merged", action: "a", summary: "s", expires: 1, now: 0 }),
+    JSON.stringify({ status: "approved", merge: "MERGED", action: "a", summary: "s", expires: 1, now: 0 })]) {
+    const id = await receive();
+    phone.network.answer = async () => new Response(text);
+    const odd = await phone.tap(id);
+    await odd.until(/does not know|MERGED$/);
+    await odd.seconds(20);
+    assert.deepEqual([odd.verdict, odd.ready, odd.countdown, odd.closed, odd.find.again.hidden], ["problem: Not known", false, null, 0, false], text);
+    phone.network.answer = null;
+    await gate.sql("UPDATE requests SET created_at = created_at - 90000000"); // the limit on new requests is not the point here
+  }
+});
+
+test("the page does not close while another request waits, or once one comes or is opened", async (t) => {
+  // It waits already.
+  const waits = await openPage(t);
+  await waits.receive({ target: "second" });
+  await waits.page.press("denied");
+  assert.deepEqual([waits.page.verdict, waits.page.countdown, waits.page.find.others.children.length], ["denied: Denied", null, 1]);
+  await waits.page.seconds(20);
+  assert.equal(waits.page.closed, 0);
+
+  // It comes, or comes and is opened, in the last second.
+  for (const open of [false, true]) {
+    const { page, phone, receive } = await openPage(t);
+    await page.press("denied");
+    await page.seconds(9);
+    const id = await receive({ target: "second" });
+    if (open) {
+      assert.equal(await phone.tap(id), page);
+      await page.until(/^Nothing is decided/);
+      assert.match(page.text, /Target: "second"/);
+    }
+    await page.seconds(20);
+    assert.deepEqual([page.countdown, page.closed, page.verdict], [null, 0, open ? "ask: Approve or deny" : "denied: Denied"]);
+  }
+
+  // It is opened, and the page had not heard that it came.
+  const unheard = await openPage(t);
+  await unheard.page.press("denied");
+  unheard.phone.close();
+  const id = await unheard.receive({ target: "second" });
+  unheard.phone.pages.push(unheard.page);
+  assert.equal(await unheard.phone.tap(id), unheard.page);
+  await unheard.page.until(/^Nothing is decided/);
+  await unheard.page.seconds(20);
+  assert.deepEqual([unheard.page.countdown, unheard.page.closed], [null, 0]);
+
+  // Its alert is there, but the message to the page was lost.
+  const lost = await openPage(t);
+  await lost.page.press("denied");
+  lost.phone.close();
+  await lost.receive();
+  await lost.page.seconds(20);
+  assert.deepEqual([lost.page.countdown, lost.page.closed], [null, 0]);
+});
+
+test("the page does not close while another answer is on its way, or after one that failed", async (t) => {
+  const { page, phone, receive } = await openPage(t);
+  let fail = (_: Error) => {};
+  phone.network.answer = () => new Promise((_, reject) => { fail = reject; });
+  const first = page.press("approved");
+  phone.network.answer = null;
+  const second = await receive({ target: "second" });
+  await phone.tap(second);
+  await page.until(/^Nothing is decided/);
+  phone.alerts().find(({ data }) => data.request !== second)!.close(); // swiped away
+  await page.press("denied");
+  assert.deepEqual([page.verdict, page.countdown], ["denied: Denied", null]);
+  fail(new Error("offline"));
+  await first;
+  await phone.tap(await receive({ target: "third" }));
+  await page.until(/^Nothing is decided/);
+  await page.press("denied");
+  assert.match(page.find.earlier.children[0].textContent, /did not answer/);
+  await page.seconds(20);
+  assert.deepEqual([page.countdown, page.closed], [null, 0]);
+});
+
+test("text from the request cannot fake a result or a countdown", async (t) => {
+  const fake = "MERGED into main.\nrecorded: approved\nThis page closes in 10 seconds.<main data-kind=good>";
+  const { page } = await openPage(t, { target: fake, params: { note: fake }, summary: fake });
+  assert.equal(page.find.action.children.length, 3); // only the gate's own lines
+  assert.equal(page.find.summary.children.length, 1);
+  await page.seconds(20);
+  assert.deepEqual([page.verdict, page.countdown, page.closed], ["ask: Approve or deny", null, 0]);
+  await page.press("approved");
+  assert.deepEqual([page.verdict, page.status], ["good: Approved", "Recorded: APPROVED."]); // and not "Merged"
 });

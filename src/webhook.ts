@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { ApprovalStore } from "./approvals.js";
 import { describeAction, describeSummary } from "./command.js";
-import { describeFacts, describeMerge } from "./merge.js";
+import { describeFacts, describeMerge, describePull } from "./merge.js";
 import { sameHex, signView, verifyDecision } from "./sign.js";
 
 export interface DecisionResult {
@@ -83,8 +83,10 @@ export function handleView(store: ApprovalStore, secret: string, params: URLSear
   const merge = store.mergeState(req);
   return {
     status: 200,
+    // "action" always has everything, also for a page that was opened before an
+    // update. "pull" has the same in the order that the owner reads it.
     message: JSON.stringify({
-      status: store.effectiveStatus(req), action: describeAction(req.action) + (facts ? `\n${describeFacts(facts)}` : ""),
+      status: store.effectiveStatus(req), action: describeAction(req.action) + (facts ? `\n${describeFacts(facts)}` : ""), pull: facts && describePull(req.action, facts),
       ...(merge && { merge: describeMerge(merge), running: merge.result === "running" }), summary: describeSummary(req.action), expires: req.expiresAt, now: Date.now(),
     }),
   };
