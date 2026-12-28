@@ -32,6 +32,16 @@ export class Gate extends DeployedGate {
 
   async fetch(request: Request): Promise<Response> {
     const { pathname } = new URL(request.url);
+    // Empties the object, makes it what an older version left behind, and says
+    // what is in it. The gate upgrades it when the simulator starts again.
+    if (pathname === "/test/old") {
+      const storage = this.testState.storage as DurableStorage & { deleteAll(): Promise<void> };
+      await storage.deleteAll();
+      storage.sql.exec(await request.text());
+      const read = (sql: string) => storage.sql.exec(sql).toArray();
+      const tables = read("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite%' AND name NOT LIKE '%cf%'") as { name: string }[];
+      return Response.json(Object.fromEntries(tables.map(({ name }) => [name, read(`SELECT * FROM ${name}`)])));
+    }
     const db = openDurableDatabase(this.testState.storage, OWNER, "Owner");
     if (pathname === "/test/create") {
       return Response.json(new ApprovalStore(db).create(await request.json() as never, 60 * 60_000));

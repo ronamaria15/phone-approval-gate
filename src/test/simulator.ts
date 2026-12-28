@@ -59,9 +59,9 @@ export function simulate(worker: keyof typeof workers, { bindings = CONFIG, data
     }],
   }));
   // Talks straight to one Durable Object, which nobody on the internet can do.
-  const callObject = async (path: string, body = "", object = "gate") => {
+  const callObject = async (path: string, body = "", object = "gate", headers: Record<string, string> = {}) => {
     const gate = await mf.getDurableObjectNamespace("GATE");
-    return gate.get(gate.idFromName(object)).fetch(`https://object${path}`, { method: "POST", body });
+    return gate.get(gate.idFromName(object)).fetch(`https://object${path}`, { method: "POST", headers, body });
   };
   return { mf, callObject, logs };
 }
