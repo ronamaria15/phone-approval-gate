@@ -5,10 +5,20 @@ const PAGE = `<!doctype html>
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <title>Phone gate: approve or deny</title>
 <link rel="stylesheet" href="/approve.css">
 <link rel="icon" href="/setup-icon-192.png">
-<h1>Approve or deny</h1>
+<main id="card" data-kind="ask">
+<header>
+<h1 id="title">Approve or deny</h1>
+<p id="status" role="status">Looking for the alert.</p>
+<div id="closing" hidden>
+<p id="left"></p>
+<button id="keep" type="button">Keep open</button>
+</div>
+<button id="again" type="button" hidden>Try again</button>
+</header>
 <div id="request" hidden>
 <h2>Exactly what you would approve</h2>
 <div id="action" class="text"></div>
@@ -16,12 +26,12 @@ const PAGE = `<!doctype html>
 <div id="summary" class="text"></div>
 <p id="expires"></p>
 <div id="buttons">
-<p><button id="approved" type="button" disabled>Approve</button> <button id="denied" type="button" disabled>Deny</button></p>
+<button id="approved" type="button" disabled>Approve</button>
+<button id="denied" type="button" disabled>Deny</button>
 <p>The buttons work after this page has been in front for one second. If they stay grey, tap this text.</p>
 </div>
 </div>
-<p id="status" role="status">Looking for the alert.</p>
-<p><button id="again" type="button" hidden>Try again</button></p>
+</main>
 <div id="others"></div>
 <ul id="earlier"></ul>
 <script src="/approve.js"></script>
@@ -29,25 +39,58 @@ const PAGE = `<!doctype html>
 `;
 
 // Long lines wrap, and what continues a line is indented, so that no part of a
-// long line can look like a line of its own. Spaces at the end of a line wrap too,
-// so that a long run of them cannot be missed.
-const STYLE = `body { font: 1.1rem/1.4 system-ui, sans-serif; margin: 1rem; max-width: 45rem; }
-h2 { font-size: 1rem; margin-bottom: .3rem; }
-.text { border: 1px solid; padding: .5rem; font-family: monospace; }
-.text div { white-space: break-spaces; overflow-wrap: anywhere; padding-left: 2em; text-indent: -2em; }
-button { font: inherit; padding: .8rem 1.2rem; margin: .3rem 1rem .3rem 0; }
-#approved { background: #0b6b2e; color: #fff; }
-#denied { background: #a01818; color: #fff; }
-button:disabled { opacity: .4; }
-#status { font-weight: bold; }
-[hidden] { display: none; }
+// long line can look like a line of its own. A rule between the real lines says
+// the same. Spaces at the end of a line wrap too, so that a long run of them
+// cannot be missed.
+//
+// The top of the card has the color of the result. A sign and words say the same,
+// for whoever cannot tell the colors apart.
+const STYLE = `:root { color-scheme: light dark; --back: #eef0f4; --card: #fff; --box: #f5f6f9; --line: #d3d7e0; --ink: #1a1d24; --soft: #545b69; }
+@media (prefers-color-scheme: dark) {
+  :root { --back: #0f1115; --card: #1c1f26; --box: #13151a; --line: #3b414e; --ink: #eceef3; --soft: #adb4c2; }
+}
+* { box-sizing: border-box; }
+body { font: 1.05rem/1.45 system-ui, sans-serif; margin: 0 auto; padding: .75rem; max-width: 40rem; background: var(--back); color: var(--ink); }
+#card { background: var(--card); border: 1px solid var(--line); border-radius: 1.1rem; overflow: hidden; }
+header { padding: 1.1rem; border-bottom: 1px solid var(--line); }
+h1 { font-size: 1.6rem; line-height: 1.2; margin: 0; }
+h2 { font-size: .9rem; margin: 0 0 .4rem; color: var(--soft); }
+#status { margin: .4rem 0 0; }
+[data-kind=good] header { background: #0b6b2e; color: #fff; }
+[data-kind=denied] header { background: #a01818; color: #fff; }
+[data-kind=problem] header { background: #ffc94d; color: #2b1d00; }
+[data-kind=good] h1::before { content: "✓ "; }
+[data-kind=denied] h1::before { content: "✕ "; }
+[data-kind=problem] h1::before { content: "! "; }
+#closing { margin-top: .9rem; padding-top: .9rem; border-top: 1px solid; }
+#left { margin: 0; }
+#request { padding: 1.1rem; }
+.text { background: var(--box); border: 1px solid var(--line); border-radius: .7rem; padding: 0 .8rem; margin-bottom: 1.1rem; font: .95rem/1.45 monospace; }
+.text div { padding: .5rem 0 .5rem 2em; text-indent: -2em; white-space: break-spaces; overflow-wrap: anywhere; }
+.text div + div { border-top: 1px solid var(--line); }
+#summary { border-style: dashed; }
+#expires { margin: 0 0 1.1rem; }
+#buttons p { margin: .9rem 0 0; font-size: .9rem; color: var(--soft); }
+button { display: block; width: 100%; min-height: 3.2rem; padding: .6rem 1rem; margin-top: .8rem; font: inherit; font-weight: 600; border: 1px solid; border-radius: .8rem; background: transparent; color: inherit; }
+#approved, #denied { min-height: 3.8rem; font-size: 1.2rem; border: 0; color: #fff; }
+#approved { background: #0b6b2e; }
+#denied { background: #a01818; }
+#approved:disabled, #denied:disabled { background: var(--line); color: var(--soft); }
+#earlier:empty { display: none; }
+[hidden] { display: none !important; }
 `;
 
 const SCRIPT = String.raw`"use strict";
 const LIMIT_SECONDS = 30;
 const WAIT_MS = 1000;
+const CLOSE_SECONDS = 10;
 const find = (id) => document.getElementById(id);
-const say = (text) => { find("status").textContent = text; };
+// The top of the card: words for the result, their color, and a sentence.
+const say = (text, { kind = "ask", title = "Approve or deny" } = {}) => {
+  find("status").textContent = text;
+  find("title").textContent = title;
+  find("card").dataset.kind = kind;
+};
 const time = (at) => new Date(at).toLocaleString();
 
 // The data of the alert whose request is on the screen. It holds the signatures,
@@ -62,6 +105,46 @@ const ENDED = {
   denied: "Recorded: DENIED. It will not run.",
   expired: "It expired without an answer, so it will not run.",
 };
+
+// What the gate's answer means. Only its own fixed words count, as src/merge.ts
+// has them, and nothing from the request is in them. Whatever this page does not
+// know is a problem. Only a clear end lets the page close.
+function resultOf(status, merge) {
+  if (status === "approved" && merge !== undefined) {
+    if (merge === "MERGED into main.") return { kind: "good", title: "Merged", clear: true };
+    if (merge.startsWith("NOT merged: ")) return { kind: "problem", title: "Not merged" };
+    if (merge.startsWith("NOT KNOWN whether it was merged: ")) return { kind: "problem", title: "Not known" };
+    if (merge === "The merge is still running. Tap Try again in a few seconds.") return { kind: "problem", title: "Still merging", again: true };
+  } else if (status === "approved") return { kind: "good", title: "Approved", clear: true };
+  else if (status === "denied") return { kind: "denied", title: "Denied", clear: true };
+  else if (status === "expired") return { kind: "problem", title: "Expired" };
+  return { kind: "problem", title: "Not known", again: true };
+}
+
+let counting = null; // the countdown that runs, if one does
+function keepOpen() {
+  counting = null;
+  find("closing").hidden = true;
+}
+find("keep").onclick = keepOpen;
+
+// Closes the page, unless something stops the countdown before its end.
+async function countDown() {
+  const mine = counting = {};
+  find("keep").hidden = find("closing").hidden = false;
+  for (let left = CLOSE_SECONDS; left > 0; left--) {
+    find("left").textContent = "This page closes in " + left + (left === 1 ? " second." : " seconds.");
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    if (counting !== mine) return;
+  }
+  await listOthers(); // stops it if another request waits by now
+  if (counting !== mine) return;
+  counting = null;
+  // Chrome may refuse to close a page that no script opened. Then this stays.
+  find("keep").hidden = true;
+  find("left").textContent = "Done. You can close this.";
+  close();
+}
 
 async function call(path, { request, expires, setup }, sig, decision) {
   const fields = new URLSearchParams({ request, expires, setup, sig });
@@ -113,8 +196,10 @@ document.addEventListener("visibilitychange", wait);
 addEventListener("focus", wait);
 addEventListener("blur", wait);
 
-// Puts one request on the screen. This decides nothing.
-async function show(data, before = "") {
+// Puts one request on the screen. This decides nothing. "pressed" is the answer
+// that the owner just gave, if the gate did not take it.
+async function show(data, before = "", pressed = null) {
+  keepOpen();
   if (sending.has(data.request)) {
     if (data.request !== current.request) {
       say("When you opened it, your answer to the request that expires " + time(data.expires)
@@ -133,11 +218,17 @@ async function show(data, before = "") {
   if (current !== data) return; // the owner has opened another one
   if (!answer || !answer.ok) {
     find("again").hidden = false;
-    return say(before + (answer
-      ? "The gate refused to show the request: " + answer.text + " (status " + answer.status + ")."
-      : "The gate did not answer. Check the connection and try again."));
+    return answer
+      ? say(before + "The gate refused to show the request: " + answer.text + " (status " + answer.status + ").", { kind: "problem", title: "Not shown" })
+      : say(before + "The gate did not answer. Check the connection and try again.", { kind: "problem", title: "No answer" });
   }
-  const { status, action, summary, expires, now, merge, running } = JSON.parse(answer.text);
+  let shown = null;
+  try { shown = JSON.parse(answer.text); } catch { /* the next line sees that nothing came */ }
+  if (typeof shown?.action !== "string" || typeof shown.summary !== "string") {
+    find("again").hidden = false;
+    return say(before + "This page does not know what the gate's answer means.", resultOf());
+  }
+  const { status, action, summary, expires, now, merge } = shown;
   expiresAt = Date.now() + expires - now; // the phone's clock may be wrong
   showText("action", action);
   showText("summary", summary);
@@ -145,10 +236,15 @@ async function show(data, before = "") {
   find("buttons").hidden = status !== "pending";
   find("request").hidden = false;
   wait();
-  if (status === "pending") return say(before + "Nothing is decided until you press a button.");
-  say(before + ENDED[status] + (merge ? " " + merge : ""));
-  find("again").hidden = !running;
-  if (!running) await end(data);
+  if (status === "pending") {
+    return say(before + "Nothing is decided until you press a button.", pressed ? { kind: "problem", title: "Not recorded" } : {});
+  }
+  const result = resultOf(status, merge);
+  say(before + (ENDED[status] ?? "This page does not know how it ended.") + (merge ? " " + merge : ""),
+    // Never the color of a success after the owner pressed the other button.
+    pressed && pressed !== status ? { kind: "problem", title: "Already " + status } : result);
+  find("again").hidden = !result.again;
+  if (!result.again) await end(data);
 }
 
 // The request has its answer or has expired, so its alert is not needed.
@@ -162,29 +258,41 @@ async function press(decision) {
   const data = current;
   sending.add(data.request);
   wait();
-  say("Sending your answer. If it starts a merge, this can take half a minute.");
+  say("Sending your answer. If it starts a merge, this can take half a minute.", { title: "Sending" });
+  scrollTo(0, 0); // the result shows at the top
   const answer = await call("/decide", data, data[decision], decision).catch(() => null);
   sending.delete(data.request);
 
-  const result = !answer
+  // The first line says what was recorded. After a merge, the second says how it ended.
+  const [first, ...more] = answer && answer.ok ? answer.text.split("\n") : [];
+  const recorded = first === "recorded: " + decision;
+  const result = recorded ? resultOf(decision, more.length > 0 ? more.join("\n") : undefined)
+    : { kind: "problem", title: answer && !answer.ok ? "Not recorded" : "Not known" };
+  const text = !answer
     ? "The gate did not answer, so it may not have your answer. Check the connection and press again. Only one answer can count."
-    // After a merge, the second line says how it ended.
-    : answer.ok ? [ENDED[decision], ...answer.text.split("\n").slice(1)].join(" ")
+    : recorded ? [ENDED[decision], ...more].join(" ")
+    : answer.ok ? "This page does not know what the gate's answer means, so the gate may not have yours. Press again. Only one answer can count."
     : answer.status === 409 ? "This press changed nothing: " + answer.text + "."
     : "NOT RECORDED: " + answer.text + " (status " + answer.status + ").";
   if (current !== data) {
     // The owner has opened another request, and this must not be lost.
     const item = document.createElement("li");
-    item.textContent = "Your answer to the request that expires " + time(data.expires) + ": " + result;
+    item.textContent = "Your answer to the request that expires " + time(data.expires) + ": " + text;
     find("earlier").append(item);
   } else if (answer && answer.status === 409) {
-    return show(data, result + " "); // it was answered before, or expired, or the setup is not active
+    return show(data, text + " ", decision); // it was answered before, or expired, or the setup is not active
   } else {
-    say(result);
-    find("buttons").hidden = Boolean(answer && answer.ok);
+    say(text, result);
+    find("buttons").hidden = recorded;
+    find("again").hidden = !(recorded && result.again);
     wait();
   }
-  if (answer && answer.ok) await end(data);
+  if (!recorded || result.again) return;
+  await end(data);
+  // Only if nothing else is open, waits, is on its way, or is there to read.
+  if (result.clear && current === data && sending.size + find("others").children.length + find("earlier").children.length === 0) {
+    countDown().catch(keepOpen);
+  }
 }
 find("approved").onclick = () => press("approved");
 find("denied").onclick = () => press("denied");
@@ -199,6 +307,7 @@ async function listOthers() {
     button.onclick = () => show(data);
     return button;
   }));
+  if (others.length > 0) keepOpen();
 }
 
 // After a reload, or if the page was opened without an alert.
@@ -206,9 +315,8 @@ async function look() {
   const waiting = await alerts();
   if (!current && waiting.length === 1) return show(waiting[0].data);
   if (!current) {
-    say(waiting.length > 1
-      ? "Several requests are waiting. Choose one, or tap its alert."
-      : "There is no alert to show. If you see one on this phone, tap it. If it is gone, ask for a new request. A request without an answer never runs.");
+    if (waiting.length > 1) say("Several requests are waiting. Choose one, or tap its alert.");
+    else say("There is no alert to show. If you see one on this phone, tap it. If it is gone, ask for a new request. A request without an answer never runs.", { title: "Nothing to answer" });
   }
   await listOthers();
 }

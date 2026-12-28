@@ -54,6 +54,7 @@ for (const format of ["sha256", "sha1"]) {
     ].join("\n"));
     await page.press("approved");
     assert.equal(page.status, "Recorded: APPROVED. MERGED into main.");
+    assert.deepEqual([page.verdict, page.countdown], ["good: Merged", "This page closes in 10 seconds."]);
     assert.equal(phone.alerts().length, 0);
 
     const merged = github.main();
@@ -389,11 +390,13 @@ test("the page shows a merge that still runs, and its end after another try", as
   const page = await phone.tap(asked.request_id);
   await page.until(/^Recorded: APPROVED\. The merge is still running/);
   assert.deepEqual([page.find.again.hidden, page.find.buttons.hidden, phone.alerts().length], [false, true, 1]);
+  assert.deepEqual([page.verdict, page.countdown], ["problem: Still merging", null]);
   go();
   await press;
   await page.find.again.onclick();
   assert.equal(page.status, "Recorded: APPROVED. MERGED into main.");
   assert.deepEqual([page.find.again.hidden, phone.alerts().length], [true, 0]);
+  assert.deepEqual([page.verdict, page.countdown], ["good: Merged", null]); // looked at, not pressed here
 });
 
 test("an approval for the gate's merge cannot be used elsewhere, and no other approval merges", async (t) => {

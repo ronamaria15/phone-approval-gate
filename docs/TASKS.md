@@ -65,9 +65,13 @@ Work from top to bottom, one task per PR. **Owner** marks steps only the owner c
 
 Decided by the owner on 2026-12-28: remove what the live gate does not use, so that the code is simpler and the README says exactly what it can do. For every task: the approval rules, the audit log, the existing data, and the phone's registration stay as they are, no shipped migration changes, and the owner deletes no setting in Cloudflare before task 4.5. A test that covers a rule may go only if the rule goes, or if the same case is tested against the Worker.
 
+- [x] **4.0 Make the approval page nicer, and let it close itself.** Asked for by the owner on 2026-12-28, to be done before 4.1. Only the page changes (`src/approve-page.ts`): what is signed, sent, checked, and recorded stays the same.
+  - Done when: on a phone, the page looks like a clean, modern card, in light and dark mode, with large Approve and Deny buttons and a result that is clear at a glance (green for approved or merged, red for denied, amber for not merged, not known, or an error), and never by color alone. What would be approved comes first, all of it is visible without a tap, and the agent's own words stay marked as the agent's. Text from the request can still not hide, look like a line of its own, or look like part of the page.
+  - Done when: after the owner's own press is recorded, and the result is final and clear (denied, approved without a merge, or merged), the page counts down 10 seconds, with a "Keep open" button, and then closes. It never closes, and shows no countdown, if the merge did not happen, is running, or is not known, if anything went wrong, if another request is waiting or gets opened, or if an old request was only looked at. If the browser does not let the page close itself, it says that the owner can close it.
+  - Done when: the one-second wait, the limits against other sites (the headers and the content rules), and all their tests are unchanged.
 - [ ] **4.1 Remove ntfy.** Chrome is the only way that alerts go.
   - Done when: no code sends to ntfy or accepts a decision that names no phone setup, and a test shows that such a decision is refused even with a valid signature. `ALERTS` and the `NTFY_` settings are not read, so the gate works the same with or without them. `OWNER_CREDENTIAL` is required, and without it the gate refuses everything. SETUP.md has no ntfy steps. An ADR records the decision and what changes when going back to an older version.
-  - Needs: 3.3
+  - Needs: 3.3, 4.0
 - [ ] **4.2 Remove the local server and its database file.** The Worker is the only gate.
   - Done when: `src/server.ts`, the local webhook server, the SQLite file adapter, and the executor's local mode are gone. Each rule that was tested only there is tested against the Durable Object, including upgrades from every earlier schema version that the live database had. The rule about stdout in `CLAUDE.md` goes with the server.
   - Needs: 4.1

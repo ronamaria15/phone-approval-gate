@@ -227,7 +227,7 @@ This is the full test. Nothing runs in it: the requests only ask, and wait for y
 
      The box below should say `Agent says: "This summary says something else"`. That is only what Claude wrote. Always decide by the first box.
    - Ask Claude to check the request now. It should say `pending`: opening the page decides nothing.
-   - Press **Approve**. The buttons are grey for the first second, so that a double tap cannot press one by accident. The page should say **Recorded: APPROVED**, and the alert should go away.
+   - Press **Approve**. The buttons are grey for the first second, so that a double tap cannot press one by accident. The top of the page should turn green and say **Recorded: APPROVED**, and the alert should go away. The page then closes after 10 seconds, unless you tap **Keep open**. If Chrome does not let it close, it says **Done. You can close this.**
    - Ask Claude to check it again. It should say `approved`.
 
 2. **Deny.** Send the same message with the summary `Second test`. Tap the alert and press **Deny**. The page should say **Recorded: DENIED**, and the check should say `denied`.
