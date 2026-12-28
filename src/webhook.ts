@@ -1,4 +1,3 @@
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { ApprovalStore } from "./approvals.js";
 import { describeAction, describeSummary } from "./command.js";
 import { describeFacts, describeMerge, describePull } from "./merge.js";
@@ -88,18 +87,4 @@ export function handleView(store: ApprovalStore, secret: string, params: URLSear
       ...(merge && { merge: describeMerge(merge), running: merge.result === "running" }), summary: describeSummary(req.action), expires: req.expiresAt, now: Date.now(),
     }),
   };
-}
-
-// The local server has no phone setups, so it refuses every decision, and logs
-// it. It goes in task 4.2.
-export function createWebhookServer(store: ApprovalStore, secret: string, approverId: string): Server {
-  return createServer((req: IncomingMessage, res: ServerResponse) => {
-    const url = new URL(req.url ?? "/", "http://localhost");
-    if (req.method !== "POST" || url.pathname !== "/decide") {
-      res.writeHead(404).end("not found");
-      return;
-    }
-    const result = handleDecision(store, secret, url.searchParams, approverId, () => false);
-    res.writeHead(result.status, { "Content-Type": "text/plain" }).end(result.message);
-  });
 }

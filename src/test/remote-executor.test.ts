@@ -198,7 +198,7 @@ test("a bad address or credential is refused before anything is sent", async (t)
   assert.deepEqual(gate.seen, []);
 });
 
-test("the CLI spends remotely when GATE_URL is set, and keeps its credential from the command", async (t) => {
+test("the CLI asks the gate at GATE_URL, runs only what it returns, and keeps its credential from the command", async (t) => {
   let send = (_res: ServerResponse) => {};
   const gate = await start(t, (res) => send(res));
   // Points the CLI's HTTPS calls at the stand-in, as viaLocal does above.
@@ -219,10 +219,13 @@ test("the CLI spends remotely when GATE_URL is set, and keeps its credential fro
   assert.match(no.output, /refused: not_approved/);
   assert.equal(gate.ran(), false);
 
-  // An empty address must not fall back to a local file.
+  // Without an address there is no gate to ask, so nothing runs.
   const empty = await cli({ GATE_URL: "", SPEND_CREDENTIAL: credential });
-  assert.equal(empty.code, 2);
-  assert.match(empty.output, /GATE_URL must be an address/);
+  const unset = await cli({ SPEND_CREDENTIAL: credential });
+  for (const { code, output } of [empty, unset]) {
+    assert.equal(code, 2);
+    assert.match(output, /GATE_URL must be an address/);
+  }
 
   send = reply(200, { result: "consumed", action: gate.action });
   // The attack: swap in another command after the approval. It is not even spent.
@@ -234,7 +237,7 @@ test("the CLI spends remotely when GATE_URL is set, and keeps its credential fro
 
   const yes = await cli({ GATE_URL: GATE, SPEND_CREDENTIAL: credential });
   assert.equal(yes.code, 0, yes.output);
-  assert.ok(!(no.output + empty.output + swapped.output + yes.output).includes(credential));
+  assert.ok(!(no.output + empty.output + unset.output + swapped.output + yes.output).includes(credential));
   assert.equal(readFileSync(gate.file, "utf8"), "undefined");
   assert.equal(existsSync(join(gate.dir, "approvals.db")), false);
 });

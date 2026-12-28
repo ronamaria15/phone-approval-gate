@@ -1,6 +1,6 @@
 # 0003: SQLite persistence, an append-only audit log, and users
 
-- **Status:** Accepted
+- **Status:** Accepted. ADR 0018 removes the SQLite file (points 1 and 5). The tables and their rules stay.
 - **Date:** 2026-12-20
 
 ## Context

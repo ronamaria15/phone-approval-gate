@@ -81,7 +81,7 @@ For every task from 4.1 on:
   - Done when: the Health workflow fails if `/health` says that merging is off, and passes if merging was never set up. This comes first, in a commit of its own.
   - Done when: no code sends to ntfy or accepts a decision that names no phone setup, and a test shows that such a decision is refused even with a valid signature, and that a phone's signature in an address is still refused. `ALERTS` and the `NTFY_` settings are not read, so the gate works the same with or without them. `OWNER_CREDENTIAL` is required, and without it the gate refuses everything. What `notify.test.ts` proves about hidden characters, exact fields, and long targets is tested on `/approve/show` before that file goes. SETUP.md has no ntfy steps. An ADR records the decision and what changes when going back to an older version.
   - Needs: 3.3, 4.0
-- [ ] **4.2 Remove the local server and its database file.** The Worker is the only gate.
+- [x] **4.2 Remove the local server and its database file.** The Worker is the only gate.
   - Done when: `src/server.ts`, the local webhook server, the SQLite file adapter, and the executor's local mode are gone. Each rule that was tested only there is tested against the Durable Object. The upgrade tests start a Durable Object from frozen copies of the SQL exactly as shipped, for each version that `src/durable-db.ts` can upgrade from, and end with the same schema as a new one. In `CLAUDE.md`, the rule about stdout goes with the server, and the rule about migrations names the file they are in now.
   - Needs: 4.1
 - [ ] **4.3 Accept only merges, and remove the command runner.** The gate then takes only requests that it carries out itself, so rule 2 holds for every request.

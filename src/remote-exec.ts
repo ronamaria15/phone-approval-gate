@@ -15,11 +15,13 @@ const Refused = z.object({
   reason: z.enum(["not_found", "hash_mismatch", "not_approved", "already_consumed", "expired", "no_command", "wrong_executor", "bad_request"]),
 });
 
-// The executor for a gate on another machine. It spends the approval over
-// HTTPS and runs only the action in that same answer. It never tries twice: if
-// an answer is lost, the approval may be used up, and the owner is asked again.
+// The executor. It spends the approval over HTTPS and runs only the action in
+// that same answer, never one that its caller names. It never tries twice: if an
+// answer is lost, the approval may be used up, and the owner is asked again. Nor
+// is an approval given back if the command fails, because a failed action may
+// have partly happened (ADR 0004).
 export async function runRemotely(opts: {
-  gateUrl: string;
+  gateUrl: string | undefined;
   credential: string | undefined;
   requestId: string;
   hash: string;

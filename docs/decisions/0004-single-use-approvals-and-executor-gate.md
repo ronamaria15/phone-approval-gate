@@ -1,6 +1,6 @@
 # 0004: Single-use approvals and an executor gate
 
-- **Status:** Accepted
+- **Status:** Accepted. The executor now asks the gate over HTTPS (ADR 0006), and ADR 0018 removes the way through a shared file.
 - **Date:** 2026-12-21
 
 ## Context
