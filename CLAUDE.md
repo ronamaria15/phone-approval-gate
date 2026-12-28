@@ -1,4 +1,4 @@
-# phone-agent-gate
+# phone-approval-gate
 
 An approval gate: an agent asks, the owner answers on their phone, and the action runs only with a valid approval. This is a teaching project, so explain why as well as what, in plain language.
 
@@ -40,7 +40,7 @@ Before you merge, deploy, delete data, or send anything outside this project:
 
 Denied, expired, an error, or no answer all mean no. If anything changes, ask again.
 
-Pushing a task branch and opening its PR do not need this. An approval does not lift the limits under "Unattended runs". Nothing enforces this section yet, so follow it yourself.
+Pushing a task branch and opening its PR do not need this. An approval does not lift the limits under "Unattended runs". GitHub enforces it for merges into `main` (task 3.3). Nothing enforces the rest yet, so follow it yourself.
 
 ## Unattended runs
 
