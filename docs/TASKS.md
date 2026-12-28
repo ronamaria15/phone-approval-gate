@@ -5,7 +5,7 @@ Work from top to bottom, one task per PR. **Owner** marks steps only the owner c
 ## Milestone 1: A safe pipeline
 
 - [x] **1.1 Owner: review and merge PR #6** (single-use approvals; the executor runs only the approved command).
-- [ ] **1.2 Owner: protect `main`.** Require a pull request and the `test` check before merging. Private repositories may need a paid GitHub plan for this.
+- [x] **1.2 Owner: protect `main`.** Done by task 3.3. Require a pull request and the `test` check before merging. Private repositories may need a paid GitHub plan for this.
 - [x] **1.3 Test the MCP server end to end.** The tools are untested through the real server process.
   - Done when: a test starts the built server, calls `request_approval` and `check_approval` over stdio, and sends a signed decision to its webhook. The server refuses to start without a valid `WEBHOOK_SECRET`.
   - Needs: 1.1
@@ -57,7 +57,8 @@ Work from top to bottom, one task per PR. **Owner** marks steps only the owner c
 - [x] **3.2a Say what to do when `main` has moved.** Found while trying 3.2: after one merge, GitHub can keep showing the other pull requests with a trial merge on the older `main`, so the gate refused them without saying how to go on.
   - Done when: such a pull request is still refused, before the owner is asked and after Approve, and the reason says to merge `main` into the branch, wait for the checks, and ask again. SETUP.md lists the reason.
   - Needs: 3.2
-- [ ] **3.3 Owner: make GitHub enforce it.** Make the repository public or choose GitHub Pro, then add the rule on `main` from ADR 0013. This also covers task 1.2. Afterwards Claude tests that its own access cannot merge.
+- [x] **3.3 Owner: make GitHub enforce it.** Make the repository public or choose GitHub Pro, then add the rule on `main` from ADR 0013. This also covers task 1.2. Afterwards Claude tests that its own access cannot merge.
+  - Tested 2026-12-28 from a Claude cloud session: GitHub's rule refused a merge through the API and a push to `main`. Saving the rule, and moving `main` through the API, were refused by the session's own proxy, not by GitHub: the access itself reports admin rights.
   - Needs: 3.2
 
 ## Later
