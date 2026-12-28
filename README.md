@@ -16,6 +16,59 @@ Agents will increasingly act on our behalf: merging code, spending money, sendin
 4. **Every decision is recorded.** What was requested, what was decided, by whom, and when.
 5. **Structured actions, not free text.** Approval is about data the executor will use, with a human-readable summary for the phone.
 
+## How to use it
+
+**One gate belongs to one person and one phone.** It can serve all of that person's repositories. There are no accounts to sign up for, and it cannot ask a second person.
+
+| You want to | Do this |
+|---|---|
+| Set up your own gate | [Set up your own gate](#set-up-your-own-gate) |
+| Use a gate you already have in another of your repositories | [Use it in another repository](#use-it-in-another-repository) |
+| Use the gate of someone else | Not supported. Every request would go to their phone, and they would decide. Set up your own |
+
+### Set up your own gate
+
+You need a GitHub account, a free Cloudflare account, an Android phone with Chrome, and Claude with custom connectors. Another phone or agent may work, but nobody has tried. [docs/SETUP.md](docs/SETUP.md) has every step, written for a phone:
+
+1. **Get your own copy of this repository,** and put your details in place of the owner's: the name and email in `CLAUDE.md`, and the email in `.github/scripts/check-commit-email.sh`. Otherwise the `commit-email` check fails for you. In the guide, use the name of your copy wherever it says `phone-approval-gate`.
+2. **Deploy it to your Cloudflare account,** with secrets that you make yourself (Parts 1 to 5). Nothing is shared with the owner's gate.
+3. **Connect Claude to it** (Part 6). The connector holds the secret that lets Claude ask, but never approve.
+4. **Register your phone** (Part 7). Install the gate's `/setup` page on your Home screen, enter `OWNER_CREDENTIAL`, and allow notifications. That phone gets the alerts from then on.
+5. **Try it:** approve one request, deny one, and let one run out (Part 8).
+6. **Optional:** let the gate merge pull requests (Part 9), and let nothing else change `main` (Part 10).
+
+**A new phone?** Register it the same way. Only the newest registration works, so the old phone stops at once.
+
+### Use it in another repository
+
+There is nothing to install or copy there. For approvals:
+
+1. In a Claude chat on that repository, check that your gate's connector is on.
+2. Add this to its `CLAUDE.md`:
+
+   ```
+   ## Phone approval
+   Before you merge, deploy, delete data, or send anything outside this project,
+   call request_approval with the exact action. Go ahead only if check_approval
+   says "approved". Denied, expired, an error, or no answer all mean no.
+
+   To merge a pull request, use the type merge_pr, the target owner/repo#number, and
+   the params {"commit": "<full id of the newest commit>"}. The gate does the merge.
+   Never merge yourself.
+   ```
+
+   Leave out the second paragraph if you do not set up merging there.
+
+For merging with one tap, also:
+
+3. Give the gate's GitHub App access to the repository: on GitHub, **Settings > Applications > Installed GitHub Apps > Configure**.
+4. Add the repository and its checks to `MERGE_REPOS` in Cloudflare, after a `;`, and select **Deploy**: `you/first: test; you/second: build`. It needs at least one check from GitHub Actions, and its main branch must be called `main`.
+5. To stop merges that go around the gate, add the rule from Part 10 there too. That needs a public repository or GitHub Pro.
+
+**Without a rule like that, `CLAUDE.md` is only a request to the agent.** The gate can enforce only what it does itself, and today that is merging.
+
+All your repositories share the limits of 5 new requests an hour and 20 a day.
+
 ## Use cases
 
 Ordered from what we'll build first to what we're aiming for.
@@ -162,11 +215,11 @@ The credentials, `WEBHOOK_SECRET`, `NTFY_TOPIC`, and `NTFY_TOKEN` if set, must e
 
 ### Connecting Claude
 
-Add a custom connector with the address `https://<your worker>/mcp` and a request header named `authorization` with the value `Bearer <REQUEST_CREDENTIAL>`. Claude's [connector guide](https://claude.com/docs/connectors/custom/remote-mcp) shows where (checked 2026-12-26). Never give Claude the spend credential. We have not tried this with a deployed gate yet.
+Add a custom connector with the address `https://<your worker>/mcp` and a request header named `authorization` with the value `Bearer <REQUEST_CREDENTIAL>`. Claude's [connector guide](https://claude.com/docs/connectors/custom/remote-mcp) shows where (checked 2026-12-26). Never give Claude the spend credential. The owner uses it this way with the deployed gate.
 
 ### Deploying
 
-[docs/SETUP.md](docs/SETUP.md) has the owner's steps, including what to do if the health check fails and how to go back to the previous version. They are written for a phone, but nobody has tried them on one yet. ADR 0008 explains the design.
+[docs/SETUP.md](docs/SETUP.md) has the owner's steps, including what to do if the health check fails and how to go back to the previous version. The owner did them on an Android phone. A few details are still open, and the guide lists them. ADR 0008 explains the design.
 
 - Cloudflare runs `npm run deploy` when `main` changes. It runs all the tests first, and uploads nothing if one fails. Do not run it yourself.
 - `wrangler.jsonc` holds the deploy settings. The tests read the same file.
@@ -216,3 +269,7 @@ Approval server  ----push---->  Chrome or ntfy  ----->  Phone (Approve / Deny)
    v
 Executor (checks approval hash before acting)
 ```
+
+## License
+
+[MIT](LICENSE). You may use, change, and share this, if you keep the copyright notice.

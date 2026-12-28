@@ -1,6 +1,8 @@
 # Setting up the gate from your phone
 
-These are the owner's steps for tasks 2.5a, 2.5d, 2.6, and 3.2. You need an Android phone with Chrome, and a password manager. They are meant to work without a computer. Not all of them have been tried on a phone.
+These are the owner's steps for tasks 2.5a, 2.5d, 2.6, and 3.2. You need an Android phone with Chrome, and a password manager. They work without a computer: the owner did them on a phone. [The last section](#what-we-could-not-confirm) lists what is still open.
+
+**This is not your repository?** Make your own copy first, as [the README](../README.md#set-up-your-own-gate) says. One gate serves one person and one phone.
 
 - **Your gate already runs, with ntfy?** Go to [If you already set up the gate with ntfy](#if-you-already-set-up-the-gate-with-ntfy). You do not need to repeat Parts 1 to 6.
 - **Your gate works with Chrome, and you want it to merge?** Go to [Part 9](#part-9-let-the-gate-merge-task-32).
