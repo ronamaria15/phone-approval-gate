@@ -60,6 +60,12 @@ test("while merging is off, every request is refused, and a retry too", async (t
     }
     assert.match(await gate.call("request_approval", COMMAND), ONLY_MERGES);
     assert.deepEqual([gate.pushes, await gate.sql("SELECT id FROM requests")], [[], [{ id: "earlier" }]]);
+    // The request that a retry names has it in its own log, and a flood adds no more.
+    for (let i = 0; i < 120; i++) await gate.call("request_approval", { ...EARLY_MERGE, idempotency_key: "key-of-earlier" });
+    assert.deepEqual(await gate.sql("SELECT request_id, detail_json FROM events WHERE event = 'refused'"),
+      [{ request_id: "earlier", detail_json: '{"reason":"merge_not_possible","covers_rest_of_day":true}' }]);
+    assert.deepEqual(await gate.sql(REFUSALS), [{ place: "mcp", reason: "merge_not_possible", count: 100 },
+      { place: "mcp", reason: "merge_not_possible_x100", count: 1 }, { place: "mcp", reason: "not_a_merge", count: 1 }]);
   }
 });
 
@@ -107,6 +113,10 @@ test("an approval from before is never answered as approved, and its key gets no
     assert.match(reason, /only merges.*ask the owner in the chat/);
     const retry = await gate.call("request_approval", { ...action, idempotency_key: `key-of-${id}` });
     assert.doesNotMatch(retry, /approved"/);
+    // A merge does not belong in the chat, so the agent learns how to ask for it again.
+    for (const answer of [reason, retry]) {
+      assert.equal(/\. To merge, make a new request with a new idempotency_key\. For anything else, ask the owner in the chat/.test(answer), action.type === "merge_pr", answer);
+    }
     assert.throws(() => JSON.parse(retry));
     assert.deepEqual((await gate.sql(`SELECT detail_json FROM events WHERE request_id = '${id}' AND event = 'refused'`)),
       [{ detail_json: '{"reason":"not_a_merge","covers_rest_of_day":true}' }]);

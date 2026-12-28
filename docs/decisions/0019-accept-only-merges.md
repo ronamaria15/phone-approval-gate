@@ -2,7 +2,7 @@
 
 - **Status:** Accepted when the owner merges this
 - **Date:** 2026-12-28
-- **Replaces:** the executor in ADR 0004 (points 2, 5, and 6), `/spend` and commands in ADR 0006 (points 1, and 6 to 9), and point 3 of ADR 0014
+- **Replaces:** the executor in ADR 0004 (points 2, 5, and 6), `/spend` and commands in ADR 0006 (points 1, and 6 to 9), point 3 of ADR 0014, and the wait of 24 hours after a leak in ADR 0009 (point 4 below says why)
 
 ## Context
 
@@ -13,7 +13,7 @@ On 2026-12-28 the owner confirmed that the gate accepts only merges, and that Cl
 ## Decision
 
 1. **A request is taken only if the gate will carry it out itself.** The type must be exactly `merge_pr`, merging must be on, and GitHub must say that the pull request is ready (ADR 0014). The database code refuses to save a request without GitHub's answer, so this does not depend on one check in one place.
-2. **Anything else is refused before the owner is asked.** The answer says that the gate only merges, and that the agent should ask the owner in the chat. While merging is off, every request is refused, and so is a retry.
+2. **Anything else is refused before the owner is asked.** The answer says that the gate only merges, and that the agent should ask the owner in the chat. While merging is off, every request is refused, and so is a retry. The log of the request that the retry names says so, once a day.
 3. **Such a refusal is counted, not listed,** as `not_a_merge` in `refusals`, in blocks after the first 100 a day (ADR 0007). No request exists that an event could belong to. The type is not stored, because the caller chose it. It creates no request, so it does not use up the limit on new ones, and a flood adds only a few rows. If it uses the idempotency key of a real request, that request's log says so.
 4. **`/spend`, `SPEND_CREDENTIAL`, and the program that ran commands are gone.** The setting is not read, whatever it holds. The address answers 404. Only the merge spends an approval, right before it changes GitHub, once, and within 60 seconds of the answer.
 5. **Old requests stay in the log.** One without a `merge_ready` entry can still be read and denied. The page shows no Approve for it and says why. `/decide` refuses an approval of it and logs that, even with a valid signature. `check_approval` answers `refused` for one that was approved before, never `approved`.

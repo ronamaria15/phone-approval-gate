@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { requireShowable } from "./describe.js";
 import type { GateDatabase } from "./database.js";
-import type { MergeFacts, MergeState } from "./merge.js";
+import { ASK_AGAIN, MERGE_TYPE, type MergeFacts, type MergeState } from "./merge.js";
 
 // An action is structured data, not free text. The agent describes exactly
 // what it wants to do; the approval is bound to that exact description.
@@ -53,7 +53,8 @@ const LARGEST_BLOCK = 1_000_000;
 const MERGE_ENDS_WITHIN_MS = 60_000;
 
 // For an approval that the gate cannot carry out itself (ADR 0019).
-const NOT_A_MERGE = "this gate only merges pull requests, so this approval counts for nothing. For anything else, ask the owner in the chat";
+const notAMerge = (type: string) =>
+  `this gate only merges pull requests, so this approval counts for nothing. ${type === MERGE_TYPE ? `${ASK_AGAIN} ` : ""}For anything else, ask the owner in the chat`;
 
 export class LimitReached extends Error {
   constructor(readonly reason: "too_many_requests" | "too_many_calls", message: string) {
@@ -391,7 +392,7 @@ export class ApprovalStore {
         : (() => {
             const status = this.effectiveStatus(req);
             const merge = this.mergeState(req);
-            if (status === "approved") return merge ? { result: "approved", merge } : { result: "refused", reason: NOT_A_MERGE };
+            if (status === "approved") return merge ? { result: "approved", merge } : { result: "refused", reason: notAMerge(req.action.type) };
             if (status === "denied") return { result: "denied" };
             if (status === "expired") return { result: "expired" };
             return { result: "pending" };

@@ -3,13 +3,13 @@ import { z } from "zod";
 import { LimitReached, type ApprovalStore } from "./approvals.js";
 import type { Notifier } from "./chrome-notify.js";
 import { MAX_SUMMARY_LENGTH } from "./describe.js";
-import { MERGE_TYPE, type MergeFacts, type Merger } from "./merge.js";
+import { ASK_AGAIN, MERGE_TYPE, type MergeFacts, type Merger } from "./merge.js";
 import { NotMerged } from "./github.js";
 
 const DEFAULT_TTL_MINUTES = 30;
 
 const ELSE = "For anything else, ask the owner in the chat, with the exact action, and end your turn. No answer means no.";
-const ONLY_MERGES = `this gate only merges pull requests, with the type ${MERGE_TYPE}. ${ELSE}`;
+const ONLY_MERGES = `this gate only merges pull requests, with the type ${MERGE_TYPE}.`;
 
 // What an agent can do: ask, and check.
 export function createMcpServer(store: ApprovalStore, notifier: Notifier, log: (msg: string) => void, merger: Merger): McpServer {
@@ -42,7 +42,7 @@ export function createMcpServer(store: ApprovalStore, notifier: Notifier, log: (
       const earlier = idempotency_key && store.idOf(idempotency_key);
       if (type !== MERGE_TYPE || (earlier && !store.mergeFacts(earlier))) {
         if (earlier) store.noteRefusal(earlier, "refused", "not_a_merge");
-        return notAsked("not_a_merge", ONLY_MERGES);
+        return notAsked("not_a_merge", [ONLY_MERGES, ...(type === MERGE_TYPE ? [ASK_AGAIN] : []), ELSE].join(" "));
       }
       // GitHub is asked before the owner is, but not for a request that is over
       // the limit anyway: GitHub limits the App's calls too.
@@ -57,6 +57,8 @@ export function createMcpServer(store: ApprovalStore, notifier: Notifier, log: (
         if (err instanceof LimitReached) return refuse(err.reason, err.message);
         const reason = err instanceof NotMerged ? err.message : "the gate had an error";
         log(`did not ask for a merge: ${reason}`);
+        // A refusal of a real request always names it (ADR 0007).
+        if (earlier) store.noteRefusal(earlier, "refused", "merge_not_possible");
         return notAsked("merge_not_possible", reason);
       }
       let request;

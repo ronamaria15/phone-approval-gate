@@ -7,6 +7,9 @@ import { COMMIT_ID, NotMerged, readPrivateKey, Repository, type App, type Person
 // The code that merges is the code that checks the approval.
 
 export const MERGE_TYPE = "merge_pr";
+// For a merge that was asked for before the gate could merge. Without this, the
+// agent could take it to the chat, where it does not belong.
+export const ASK_AGAIN = "To merge, make a new request with a new idempotency_key.";
 
 // What GitHub said when the agent asked. The owner sees it before answering.
 export interface MergeFacts { title: string; files: number; checks: string[] }

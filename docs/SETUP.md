@@ -350,7 +350,7 @@ Do this if someone else may have seen the secret, or if there is a setup you did
 
 1. **Stop the gate**, as in [Stopping the gate at once](#stopping-the-gate-at-once). Nothing can be approved or run while it is stopped.
 2. In your password manager, make a new `OWNER_CREDENTIAL` **and** a new `WEBHOOK_SECRET`, as in Part 1. In Cloudflare, replace the old `OWNER_CREDENTIAL` now. Do not add `WEBHOOK_SECRET` yet, because that starts the gate.
-3. **Wait 24 hours.** An approval that the thief already gave cannot be taken back, and can last that long.
+3. **Look for merges that you did not approve.** An approval that the thief already gave cannot be taken back. But the gate uses it only for the merge that starts right after the answer, and never later than 60 seconds after it. So wait until two minutes have passed since step 1. Then look at the newest commits on `main` in every repository in `MERGE_REPOS`. If you do not know one, tell Claude, and go on only when it is undone: step 4 puts `main` of `phone-approval-gate` live. If you know them all, go on at once.
 4. Start the gate again: add the new `WEBHOOK_SECRET`, turn `workers.dev` back on, and connect the build again as in Part 2. Check that preview builds are still off. Then do Part 5, steps 1 to 3.
 5. Open the page **with your own icon**, and set up this phone again. The old setups stay in the list, but only yours, at the top, should say **ACTIVE**. Alerts from before the change no longer work, so swipe them away.
 6. **Never go back to a version from before the change.** The old secrets come back with it.
