@@ -1,9 +1,9 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { LimitReached, type ApprovalStore } from "./approvals.js";
+import type { Notifier } from "./chrome-notify.js";
 import { MAX_SUMMARY_LENGTH } from "./command.js";
 import { MERGE_TYPE, type MergeFacts, type Merger } from "./merge.js";
-import type { Notifier } from "./notify.js";
 import { NotMerged } from "./github.js";
 
 const DEFAULT_TTL_MINUTES = 30;
@@ -72,9 +72,9 @@ export function createMcpServer(store: ApprovalStore, notifier: Notifier | null,
       let setup: string | undefined;
       if (!reused && notifier) {
         try {
-          ({ setup, error: notificationError } = await notifier.notify(request) ?? {});
+          ({ setup, error: notificationError } = await notifier.notify(request));
         } catch (err) {
-          // Only the kind of error: its message could hold the ntfy token.
+          // Only the kind of error: its message could hold a secret.
           notificationError = (err as Error).name;
         }
         notificationSent = notificationError === undefined;

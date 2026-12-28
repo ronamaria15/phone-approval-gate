@@ -34,12 +34,12 @@ const without = (name: string) => Object.fromEntries(Object.entries(CONFIG).filt
 
 // The health answer.
 
-test("the health answer names the version, and reveals no secret, setting, or topic", async (t) => {
+test("the health answer names the version, and reveals no secret or setting", async (t) => {
   const { get } = start(t, "deployed");
   const good = await get("/health");
   assert.deepEqual([good.status, good.json()], [200, { status: "ok", commit: COMMIT }]);
 
-  // At any other address, the buttons would go somewhere else (PUBLIC_BASE_URL).
+  // It must be opened at the address that it gives Google as the sender (PUBLIC_BASE_URL).
   const moved = start(t, "deployed", { bindings: { ...CONFIG, PUBLIC_BASE_URL: "https://elsewhere.example" } });
   const elsewhere = await moved.get("/health");
   assert.deepEqual([elsewhere.status, elsewhere.json()], [503, { status: "not at its own address", commit: COMMIT }]);
@@ -48,7 +48,7 @@ test("the health answer names the version, and reveals no secret, setting, or to
 
   // Without a secret the new version still says which one it is.
   const logs: string[] = [];
-  for (const name of ["WEBHOOK_SECRET", "REQUEST_CREDENTIAL", "SPEND_CREDENTIAL", "NTFY_TOPIC", "PUBLIC_BASE_URL"]) {
+  for (const name of ["WEBHOOK_SECRET", "REQUEST_CREDENTIAL", "SPEND_CREDENTIAL", "OWNER_CREDENTIAL", "PUBLIC_BASE_URL"]) {
     const bad = start(t, "deployed", { bindings: without(name) });
     const answer = await bad.get("/health");
     assert.deepEqual([answer.status, answer.json()], [503, { status: "not configured", commit: COMMIT }], name);
@@ -195,6 +195,12 @@ test("the health check passes the deployed Worker, with a name that Cloudflare l
   const outcome = await checkHealth({ gateUrl: GATE, commit: COMMIT, fetchImpl: bad.mf.dispatchFetch as never });
   assert.equal(outcome.ok, false);
   assert.match(outcome.message, /setting is missing/);
+
+  // The owner began to set up merging, but a setting is missing.
+  const partial = start(t, "deployed", { bindings: { ...CONFIG, GITHUB_APP_ID: "Iv1.abc" } });
+  const off = await checkHealth({ gateUrl: GATE, commit: COMMIT, fetchImpl: partial.mf.dispatchFetch as never });
+  assert.equal(off.ok, false);
+  assert.match(off.message, /merging is off/);
 });
 
 // Whether the owner's table has a row that quotes a part of this message.
@@ -219,6 +225,9 @@ test("anything but the new version, healthy and complete, fails the health check
   // The old version answers for a while, then the new one.
   assert.equal((await ask((path, turn) => steady(turn < 2 ? { ...health, commit: "a".repeat(40) } : health)(path))).ok, true);
 
+  // An owner who never set up merging has no "merging" in the answer, as above.
+  assert.equal((await ask(steady({ ...health, merging: "on" }))).ok, true);
+
   const { [names[0]]: _, ...fewer } = attacks.attacks;
   const cases: [string, Parameters<typeof ask>[0], RegExp][] = [
     ["the old version never goes away", steady({ ...health, commit: "a".repeat(40) }), /new version is not answering/],
@@ -237,6 +246,9 @@ test("anything but the new version, healthy and complete, fails the health check
     ["the attacks could not run", steady(health, { result: "the attack check did not run" }), /attack check says "the attack check did not run"/],
     ["an attack got through", steady(health, { ...attacks, attacks: { ...attacks.attacks, [names[0]]: "NOT REFUSED" } }), /attack.*change an audit event/],
     ["an attack was left out", steady(health, { ...attacks, attacks: fewer }), /attack.*change an audit event/],
+    ["merging is off", steady({ ...health, merging: "off, because a setting is missing or wrong" }), /merging is off/],
+    ["merging says something unknown", steady({ ...health, merging: "perhaps" }), /merging is off/],
+    ["merging is off, and an attack got through, which is worse", steady({ ...health, merging: "off" }, { ...attacks, attacks: fewer }), /do not trust this gate/],
     ["the attacks ran on another version", steady(health, { ...attacks, commit: "a".repeat(40) }), /attack check/],
   ];
   for (const [name, answers, message] of cases) {

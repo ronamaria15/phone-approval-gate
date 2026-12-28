@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { readPrivateKey } from "../github.js";
 import { describePull, readMergeSettings } from "../merge.js";
 import { APP_ID, APP_KEY, EMAIL, fakeGitHub } from "./fake-github.js";
-import { CHROME, phoneOf, start } from "./phone.js";
+import { phoneOf, start } from "./phone.js";
 import { COMMIT, CONFIG, SPEND_CREDENTIAL } from "./simulator.js";
 
 // Merging after approval (ADR 0013 and ADR 0014), against a stand-in for GitHub.
@@ -18,7 +18,7 @@ const MERGE = { GITHUB_APP_ID: APP_ID, GITHUB_APP_PRIVATE_KEY: APP_KEY, MERGE_RE
 const ENDED = "SELECT detail_json FROM events WHERE event = 'merge_ended' ORDER BY seq";
 
 function gateFor(t: TestContext, github: GitHub, { bindings = {}, dataDir }: { bindings?: Record<string, string>; dataDir?: string } = {}) {
-  const gate = start(t, { bindings: { ...CHROME, ...MERGE, ...bindings }, github: github.answer, dataDir });
+  const gate = start(t, { bindings: { ...CONFIG, ...MERGE, ...bindings }, github: github.answer, dataDir });
   const text = (number: number, commit: string, target = github.name) => gate.call("request_approval",
     { type: "merge_pr", target: `${target}#${number}`, params: { commit }, summary: "Please merge" });
   return {
@@ -554,7 +554,7 @@ test("a wrong or partial setting stops only merging, and health says so", async 
     ["MERGE_EMAIL", { ...MERGE, MERGE_EMAIL: "nobody" }],
   ];
   await Promise.all(wrong.map(async ([name, bindings]) => {
-    const gate = start(t, { bindings: { ...CHROME, ...bindings }, github: github.answer });
+    const gate = start(t, { bindings: { ...CONFIG, ...bindings }, github: github.answer });
     await gate.setUp();
     assert.deepEqual(JSON.parse((await gate.send("/health", {}, undefined, "GET")).text),
       { status: "ok", commit: COMMIT, merging: "off, because a setting is missing or wrong" }, name);
@@ -566,11 +566,6 @@ test("a wrong or partial setting stops only merging, and health says so", async 
     assert.equal((await gate.decide(gate.read(), "approved")).text, "recorded: approved");
   }));
   assert.deepEqual(github.calls, []);
-
-  // An ntfy message could not show what GitHub says.
-  const ntfy = start(t, { bindings: { ...CONFIG, ...MERGE }, github: github.answer });
-  assert.match((await ntfy.send("/health", {}, undefined, "GET")).text, /"merging":"off/);
-  assert.match(ntfy.logs.join(), /ALERTS must be chrome/);
 });
 
 test("settings that go wrong after the question stop the merge", async (t) => {
@@ -605,7 +600,7 @@ test("a key and settings that a phone changed still work, for more than one repo
   JSON.parse(await gate.askText(1, github.open(1), "owner-1/MY.REPO"));
   assert.match((await gate.decide(gate.read(), "approved")).text, /MERGED/);
 
-  assert.deepEqual([...readMergeSettings({ ...MERGE, ...typed }, true)!.repos], [
+  assert.deepEqual([...readMergeSettings({ ...MERGE, ...typed })!.repos], [
     ["someone/else", { name: "someone/else", checks: ["build (22, linux)", "lint"] }],
     ["owner-1/my.repo", { name: "OWNER-1/my.Repo", checks: ["test"] }],
   ]);

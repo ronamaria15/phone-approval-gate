@@ -9,11 +9,9 @@ export interface DecisionResult {
   message: string;
 }
 
-// Whether signatures of this kind work now: the ones made for a phone setup, or
-// ntfy's, which name none. The local server has no setups.
-type IsActive = (setup: string | undefined) => boolean;
-const onlyNtfy: IsActive = (setup) => setup === undefined;
-const inactive = (setup: string | undefined) => setup === undefined ? "ntfy links no longer work" : "this phone setup is not active";
+// Whether this is the phone setup whose signatures work now.
+type IsActive = (setup: string) => boolean;
+const INACTIVE = "this phone setup is not active";
 
 // A rejection that can be tied to a request is written to the audit log. Any
 // other is counted (ADR 0006). `by` is the setup that asked. Only a valid
@@ -31,20 +29,20 @@ const rejecter = (store: ApprovalStore, place: string, requestId: string) =>
 // Pure handler: applies a decision only if the signature checks out and the
 // request is still pending.
 //
-// A signature made for a phone setup names it, and works only while that setup
-// is active (ADR 0011).
+// A signature names the phone setup it was made for, and works only while that
+// setup is active (ADR 0011). A decision that names none is refused (ADR 0017).
 export function handleDecision(
   store: ApprovalStore,
   secret: string,
   params: URLSearchParams,
   approverId: string,
-  isActive: IsActive = onlyNtfy,
+  isActive: IsActive,
 ): DecisionResult {
   const requestId = params.get("request") ?? "";
   const decision = params.get("decision") ?? "";
   const expires = Number(params.get("expires"));
   const sig = params.get("sig") ?? "";
-  const setup = params.get("setup") ?? undefined;
+  const setup = params.get("setup") ?? "";
   const reject = rejecter(store, "decide", requestId);
 
   if (decision !== "approved" && decision !== "denied") {
@@ -53,7 +51,7 @@ export function handleDecision(
   if (!Number.isFinite(expires) || !verifyDecision(secret, requestId, decision, expires, sig, setup)) {
     return reject(403, "invalid signature");
   }
-  if (!isActive(setup)) return reject(409, inactive(setup), setup);
+  if (!isActive(setup)) return reject(409, INACTIVE, setup);
   const req = store.get(requestId);
   if (!req) return reject(404, "unknown request");
   if (store.effectiveStatus(req) !== "pending") {
@@ -76,7 +74,7 @@ export function handleView(store: ApprovalStore, secret: string, params: URLSear
   if (!Number.isFinite(expires) || !sameHex(params.get("sig") ?? "", signView(secret, requestId, expires, setup))) {
     return reject(403, "invalid view signature");
   }
-  if (!isActive(setup)) return reject(409, inactive(setup), setup);
+  if (!isActive(setup)) return reject(409, INACTIVE, setup);
   const req = store.get(requestId);
   if (!req) return reject(404, "unknown request");
   const facts = store.mergeFacts(requestId);
@@ -92,15 +90,16 @@ export function handleView(store: ApprovalStore, secret: string, params: URLSear
   };
 }
 
+// The local server has no phone setups, so it refuses every decision, and logs
+// it. It goes in task 4.2.
 export function createWebhookServer(store: ApprovalStore, secret: string, approverId: string): Server {
   return createServer((req: IncomingMessage, res: ServerResponse) => {
     const url = new URL(req.url ?? "/", "http://localhost");
-    // Decisions are POSTed by ntfy's action buttons. Reject anything else.
     if (req.method !== "POST" || url.pathname !== "/decide") {
       res.writeHead(404).end("not found");
       return;
     }
-    const result = handleDecision(store, secret, url.searchParams, approverId);
+    const result = handleDecision(store, secret, url.searchParams, approverId, () => false);
     res.writeHead(result.status, { "Content-Type": "text/plain" }).end(result.message);
   });
 }

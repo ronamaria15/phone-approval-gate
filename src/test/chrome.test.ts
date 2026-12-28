@@ -5,13 +5,16 @@ import { describeAction, describeSummary } from "../command.js";
 import { describeMerge } from "../merge.js";
 import { encryptPush } from "../push.js";
 import { signDecision, signView, verifyDecision } from "../sign.js";
-import { action, GATE, OWNER_CREDENTIAL, phoneOf, start } from "./phone.js";
+import { action, oldLink, oldSignature, phoneOf, start } from "./phone.js";
 import { CONFIG, SECRET } from "./simulator.js";
 
 // Real alerts through Chrome, and the page that answers them (ADR 0009, points
 // 1 to 4 and 9 to 13, and ADR 0012).
 const REJECTED = "SELECT detail_json FROM events WHERE event = 'rejected' ORDER BY seq";
 const NOTIFIED = "SELECT detail_json FROM events WHERE event = 'notified' ORDER BY seq";
+// Settings from before ADR 0017, which the owner's gate may still have.
+const OLD_SETTINGS = { ALERTS: "ntfy", NTFY_TOPIC: "t".repeat(32), NTFY_TOKEN: "k".repeat(32), NTFY_SERVER: "https://ntfy.example" };
+
 test("the encryption gives the exact result of the example in RFC 8291", () => {
   // Section 5 and Appendix A, copied on 2026-12-26 from the working group's own
   // source of the RFC, because rfc-editor.org could not be reached:
@@ -35,10 +38,10 @@ test("the encryption gives the exact result of the example in RFC 8291", () => {
 test("a signature to view can never pass for an answer, nor an answer for it", () => {
   const view = signView(SECRET, "r", 1, "s");
   for (const decision of ["approved", "denied", "view", ""]) {
-    for (const setup of ["s", "", undefined]) assert.equal(verifyDecision(SECRET, "r", decision, 1, view, setup), false);
+    for (const setup of ["s", ""]) assert.equal(verifyDecision(SECRET, "r", decision, 1, view, setup), false);
     assert.notEqual(signDecision(SECRET, "r", decision, 1, "s"), view);
   }
-  for (const text of ["phone view", '["phone view","s","r",1]']) assert.equal(verifyDecision(SECRET, text, "approved", 1, view), false);
+  for (const text of ["phone view", '["phone view","s","r",1]']) assert.equal(verifyDecision(SECRET, text, "approved", 1, view, ""), false);
 });
 
 test("a request reaches only the phone, encrypted, urgent, and for as long as it lasts", async (t) => {
@@ -47,7 +50,7 @@ test("a request reaches only the phone, encrypted, urgent, and for as long as it
   const asked = await ask({}, 10);
   assert.deepEqual([asked.notification_sent, asked.notification_error], [true, undefined]);
 
-  assert.equal(pushes.length, 1); // to Google, and nothing to ntfy
+  assert.equal(pushes.length, 1); // to Google, and nowhere else
   const [{ url, headers, body }] = pushes;
   assert.equal(url, "https://fcm.googleapis.com/fcm/send/private-address");
   assert.deepEqual([headers["content-encoding"], headers.urgency], ["aes128gcm", "high"]);
@@ -80,10 +83,10 @@ test("the largest alert fits in the 4096 bytes that a push service takes", async
   assert.ok(pushes[0].body.length < 1024, `${pushes[0].body.length}`);
 });
 
-test("a failed alert is reported in fixed words, and never goes to ntfy", { timeout: 30_000 }, async (t) => {
+test("a failed alert is reported in fixed words, and goes nowhere else", { timeout: 30_000 }, async (t) => {
   let answer = async (): Promise<Response> => new Response("private-address", { status: 410 });
   // Even with ntfy's settings still there.
-  const { setUp, ask, pushes, logs, sql } = start(t, { bindings: { ...CONFIG, OWNER_CREDENTIAL, ALERTS: "chrome" }, answer: () => answer() });
+  const { setUp, ask, pushes, logs, sql } = start(t, { bindings: { ...CONFIG, ...OLD_SETTINGS }, answer: () => answer() });
   const failures: [string, string | undefined][] = [];
   const failed = async (words: string, setup?: string) => {
     const { request_id, notification_sent, notification_error } = await ask();
@@ -124,7 +127,7 @@ test("only a valid view signature gets the text, and viewing decides nothing", a
 
   // The attacks: other signatures, another request, a later expiry, another setup.
   const changes: Record<string, string | number>[] = [{ sig: data.approved }, { sig: data.denied }, { sig: other.view }, { sig: "" }, { sig: "zz" }, { request: other.request },
-    { expires: data.expires + 1 }, { expires: "x" }, { setup: "phone2" }, { setup: "" }, { sig: signDecision(SECRET, data.request, "view", data.expires) }];
+    { expires: data.expires + 1 }, { expires: "x" }, { setup: "phone2" }, { setup: "" }, { sig: signDecision(SECRET, data.request, "view", data.expires, data.setup) }];
   for (const change of changes) {
     const { status, text } = await view(data, change);
     assert.deepEqual([status, text], [403, "invalid view signature"], JSON.stringify(change));
@@ -208,28 +211,134 @@ test("no other site can press a button, and a signature in an address does not c
   assert.ok((await sql(REJECTED)).some(({ detail_json }) => detail_json === '{"reason":"not_https","covers_rest_of_day":true}'));
 });
 
-test("once Chrome is chosen, ntfy's links stop working", async (t) => {
-  const { setUp, ask, read, send, sql } = start(t, { bindings: { ...CONFIG, OWNER_CREDENTIAL, ALERTS: "chrome" } });
-  await setUp();
-  await ask();
-  const { request, expires } = read();
-  const press = (sig: string) => send(`/decide?${new URLSearchParams({ request, decision: "approved", expires: String(expires), sig })}`);
-  const old = await press(signDecision(SECRET, request, "approved", expires));
-  assert.deepEqual([old.status, old.text], [409, "ntfy links no longer work"]);
-  assert.equal((await press("00")).status, 403);
-  assert.deepEqual(await sql("SELECT status FROM requests"), [{ status: "pending" }]);
-  assert.deepEqual((await sql(REJECTED)).map(({ detail_json }) => detail_json), ['{"reason":"ntfy links no longer work"}', '{"reason":"invalid signature"}']);
+test("a decision that names no phone setup is refused, even with a valid signature", async (t) => {
+  // The buttons of ntfy sent such decisions, and one can still be on a phone.
+  for (const settings of [{}, OLD_SETTINGS]) {
+    const { setUp, create, send, signed, call, sql } = start(t, { bindings: { ...CONFIG, ...settings } });
+    // Alerted through ntfy, and still waiting when the new version starts.
+    const request = await create();
+    await sql(`INSERT INTO events (request_id, event, detail_json, at) VALUES ('${request.id}', 'notified', '{"ok":true}', 1)`);
+    const fields = { request: request.id, decision: "approved", expires: request.expiresAt, sig: oldSignature(request) };
+    const attempts = async (setup: string) => [
+      await send(oldLink(request)), await send(oldLink(request, "denied")), // the buttons
+      await send(`${oldLink(request)}&setup=${setup}`),
+      await signed("/decide", fields), await signed("/decide", { ...fields, setup: "" }), await signed("/decide", { ...fields, setup }),
+    ];
+    // With no phone set up, and with one.
+    const answers = [...await attempts("undefined"), ...await attempts(await setUp())];
+    for (const { status, text } of answers) assert.deepEqual([status, text], [403, "invalid signature"]);
+    // The new kind of signature needs a setup that is active, and no name at all is not one.
+    const unnamed = { ...fields, setup: "", sig: signDecision(SECRET, request.id, "approved", request.expiresAt, "") };
+    assert.equal((await signed("/decide", unnamed)).status, 409);
+
+    assert.deepEqual(await sql("SELECT status FROM requests"), [{ status: "pending" }]);
+    assert.deepEqual((await sql(REJECTED)).map(({ detail_json }) => JSON.parse(detail_json).reason),
+      [...Array(12).fill("invalid signature"), "this phone setup is not active"]);
+    const check = async () => JSON.parse(await call("check_approval", { request_id: request.id, hash: request.hash }));
+    assert.deepEqual(await check(), { result: "pending" });
+    await sql("UPDATE requests SET expires_at = 1");
+    assert.deepEqual(await check(), { result: "expired" }); // which means no
+  }
 });
 
-test("until Chrome is chosen, requests go to ntfy, even with a phone set up", async (t) => {
-  for (const extra of [{}, { ALERTS: "ntfy" }] as Record<string, string>[]) {
-    const { setUp, ask, pushes, send, sql } = start(t, { bindings: { ...CONFIG, OWNER_CREDENTIAL, ...extra } });
+test("the old settings for alerts change nothing, whatever they say", async (t) => {
+  for (const settings of [
+    OLD_SETTINGS, { ...OLD_SETTINGS, ALERTS: "chrome" },
+    { ALERTS: "", NTFY_TOPIC: "", NTFY_TOKEN: "", NTFY_SERVER: "" },
+    { ALERTS: "Chrom", NTFY_TOPIC: SECRET, NTFY_TOKEN: CONFIG.OWNER_CREDENTIAL, NTFY_SERVER: "not an address" }, // even the same as a secret
+  ] as Record<string, string>[]) {
+    const { setUp, ask, read, decide, pushes, logs, send, sql } = start(t, { bindings: { ...CONFIG, ...settings } });
+    const health = await send("/health", {}, undefined, "GET");
+    assert.deepEqual([health.status, JSON.parse(health.text).status], [200, "ok"], JSON.stringify(settings));
     await setUp();
     assert.equal((await ask()).notification_sent, true);
-    assert.deepEqual(pushes.map(({ url }) => url), ["https://ntfy.example/"]);
-    const { actions } = JSON.parse(pushes[0].body.toString());
-    assert.equal((await send(actions[0].url.slice(GATE.length))).status, 200);
-    assert.deepEqual(await sql(NOTIFIED), [{ detail_json: '{"ok":true}' }]);
+    assert.deepEqual(pushes.map(({ url }) => new URL(url).host), ["fcm.googleapis.com"]);
+    assert.equal((await decide(read(), "approved")).text, "recorded: approved");
+    assert.deepEqual(await sql("SELECT status FROM requests"), [{ status: "approved" }]);
+    assert.doesNotMatch(logs.join(), /NTFY|ALERTS/);
+  }
+});
+
+// What the owner decides by: the text that /approve/show gives to the page.
+
+test("the phone shows the real command first, or the exact params, and labels the agent's own words", async (t) => {
+  const { setUp, ask, read, view } = start(t);
+  await setUp();
+  const shown = async (what: Parameters<typeof ask>[0]) => {
+    await ask(what);
+    const { action, summary } = JSON.parse((await view(read())).text);
+    return [...action.split("\n"), summary];
+  };
+  assert.deepEqual(await shown({ type: "harmless", target: "local", params: { command: "rm", args: ["-rf", "my files"] }, summary: "Just listing\nCommand: ls" }), [
+    'rm -rf "my files"', 'Type: "harmless"', 'Target: "local"', 'Agent says: "Just listing\\nCommand: ls"',
+  ]);
+  // The attack: the summary names one commit, and the params another.
+  assert.deepEqual(await shown({ type: "merge_pr", target: "o/r#1", params: { sha: "evil", note: "a\nb\u202e" }, summary: "merge reviewed commit good" }), [
+    'Type: "merge_pr"', 'Target: "o/r#1"', 'Params: {"note":"a\\nb\\u202e","sha":"evil"}', 'Agent says: "merge reviewed commit good"',
+  ]);
+  // Hidden and look-alike characters in a command.
+  assert.equal((await shown({ params: { command: "echo", args: ["a\nb", "x\u202ey", ""] } }))[0], 'echo "a\\nb" "x\\u202ey" ""');
+});
+
+// These need more requests than the limit on new ones allows (ADR 0007).
+const nextDay = (sql: (query: string) => Promise<unknown>) => sql("UPDATE requests SET created_at = created_at - 90000000");
+
+test("every field the executor receives can be read back exactly from the phone, for both kinds of action", { timeout: 60_000 }, async (t) => {
+  const { setUp, ask, read, view, sql } = start(t);
+  await setUp();
+  // Each one is lost or misread if shown as it is: hidden and reversing
+  // characters, repeated spaces, a fake line, a fake escape, a look-alike.
+  const tricky = ["\u202e", "\u200b", "a  b ", "x\nTarget: \"safe\"", "\\u202e", '"', "\u043e", "\x7f", "\u{1f600}", ""];
+  for (const params of [{ sha: "abc" }, { command: "echo", args: ["hi"] }]) {
+    for (const field of ["type", "target", "summary"] as const) {
+      for (const text of tricky) {
+        const asked = { type: "run", target: "o/r#1", summary: "s", params, [field]: text };
+        await nextDay(sql);
+        await ask(asked);
+        const answer = JSON.parse((await view(read())).text);
+        const message = `${answer.action}\n${answer.summary}`;
+        assert.match(message, /^[\x20-\x7e\n]*$/);
+        const shown = (label: string) => {
+          const lines = message.split("\n").filter((line) => line.startsWith(`${label}: `));
+          assert.equal(lines.length, 1, label);
+          return JSON.parse(lines[0].slice(label.length + 2));
+        };
+        assert.deepEqual({ type: shown("Type"), target: shown("Target"), summary: shown("Agent says"), params }, asked);
+      }
+    }
+  }
+});
+
+test("a long target or any other long field is shown whole or refused, never cut", { timeout: 60_000 }, async (t) => {
+  const { setUp, ask, call, read, view, sql } = start(t);
+  await setUp();
+  // The attack: padding that pushed the end of the target off the phone.
+  const target = `o/r#1${" (reviewed)".repeat(20)} EVIL`;
+  await ask({ target });
+  assert.ok(JSON.parse((await view(read())).text).action.includes(target));
+  assert.match(await call("request_approval", { ...action, target: "\u00e9".repeat(5000) }), /too long/);
+
+  // The longest text that fits in each field, and then one character more.
+  const command = (args: string[]) => ({ command: "echo", args });
+  for (const char of ["x", '"', "\\", "\u202e"]) {
+    const summary = char.repeat(200);
+    for (const make of [
+      (text: string) => ({ ...action, summary, type: text }),
+      (text: string) => ({ ...action, summary, target: text }),
+      (text: string) => ({ ...action, summary, params: { note: text } }),
+      (text: string) => ({ ...action, summary, target: text, params: command([]) }),
+      (text: string) => ({ ...action, summary, params: command([text]) }),
+    ]) {
+      let length = 1;
+      while (describeAction(make(char.repeat(length + 1))).length <= 1000) length++;
+      const longest = make(char.repeat(length));
+      await nextDay(sql);
+      await ask(longest);
+      const shown = JSON.parse((await view(read())).text);
+      assert.deepEqual([shown.action, shown.summary], [describeAction(longest), describeSummary(longest)]);
+      assert.match(await call("request_approval", make(char.repeat(length + 1))), /too long/);
+    }
+    assert.match(await call("request_approval", { ...action, summary: `${summary}${char}` }), /<=200 characters at summary/);
   }
 });
 
@@ -246,10 +355,6 @@ test("the page's files hold no secret, load nothing from outside, and are never 
     assert.doesNotMatch(text, /https?:|innerHTML|insertAdjacent|document\.write|caches|localStorage|sessionStorage|indexedDB|location|history/i);
     assert.equal((await send(path)).status, 404);
   }
-  // Without the owner's credential there is no phone, so there is no page.
-  const closed = start(t, { bindings: CONFIG });
-  for (const path of ["/approve", "/approve.js", "/approve.css"]) assert.equal((await closed.send(path, {}, undefined, "GET")).status, 404);
-  assert.equal((await closed.send("/approve/show")).status, 404);
   assert.equal((await signed("/approve/show", {})).status, 403);
 });
 

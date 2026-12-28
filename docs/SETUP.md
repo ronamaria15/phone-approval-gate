@@ -4,8 +4,7 @@ These are the owner's steps for tasks 2.5a, 2.5d, 2.6, and 3.2. You need an Andr
 
 **This is not your repository?** Make your own copy first, as [the README](../README.md#set-up-your-own-gate) says. One gate serves one person and one phone.
 
-- **Your gate already runs, with ntfy?** Go to [If you already set up the gate with ntfy](#if-you-already-set-up-the-gate-with-ntfy). You do not need to repeat Parts 1 to 6.
-- **Your gate works with Chrome, and you want it to merge?** Go to [Part 9](#part-9-let-the-gate-merge-task-32).
+- **Your gate works, and you want it to merge?** Go to [Part 9](#part-9-let-the-gate-merge-task-32).
 - **Starting from nothing?** Do Parts 1 to 8 in order. Part 9 is optional.
 
 How it works: Claude asks. The gate sends an alert to Chrome on your phone, which says only that something is waiting. You tap it, and a page of the gate shows the whole request with **Approve** and **Deny**. Nothing runs unless you press **Approve** there.
@@ -13,18 +12,6 @@ How it works: Claude asks. The gate sends an alert to Chrome on your phone, whic
 **Never paste a secret into a chat, a GitHub comment, or this repository.** Copy it from your password manager straight into the field that needs it. Claude never needs to see one.
 
 Menu names come from the vendors' documentation, read on 2026-12-26. Steps marked **(?)** are ones that documentation did not confirm; [the last section](#what-we-could-not-confirm) lists them. If a screen looks different, stop and ask. If a page is hard to use, try your browser's "Desktop site" option.
-
-## If you already set up the gate with ntfy
-
-Nothing changed for you yet. Requests go to ntfy until you choose Chrome here. Your secrets, your Claude connector, and your phone setup all stay as they are.
-
-1. **Check that the new version runs.** Open `<your address>/health`. It should say `ok`, with the newest commit on `main`.
-2. **Close Phone gate fully, then tap your own Phone gate icon.** Do this even if you set up the phone minutes ago: open the list of recent apps and swipe Phone gate away first, because tapping the icon of an open app only shows the old page again. If you set up the phone in a Chrome tab, close that tab, and open the page again with your own bookmark or icon. This gives the phone the new alert script, which can show requests. Wait until the page says **The alert script on this phone is up to date**.
-   - If that line is missing, close it fully and open it once more.
-   - If it is still missing, or you have neither icon nor bookmark, this Chrome was never set up. Do [Put the page on your Home screen](#put-the-page-on-your-home-screen) and [Set it up](#set-it-up) first, then come back.
-   - If it says **Could not check the alert script**, check the connection, close the page fully, and open it again the same way.
-3. Paste `OWNER_CREDENTIAL` and tap **Only show the setups**. The top one should say **ACTIVE**. If none does, set up the phone, as in [Set it up](#set-it-up).
-4. Do [Choose Chrome](#choose-chrome), then [Part 8](#part-8-try-it-task-26).
 
 ## Part 1: Make the secrets
 
@@ -90,7 +77,7 @@ If the issue exists but your phone stayed quiet, fix the notification settings n
 
 ## Part 4: Add the secrets
 
-In Cloudflare, open the Worker, then **Settings > Variables and Secrets > Add** ([Cloudflare's guide](https://developers.cloudflare.com/workers/configuration/environment-variables/), checked 2026-12-26 through a search summary only). Add all six, then select **Deploy**:
+In Cloudflare, open the Worker, then **Settings > Variables and Secrets > Add** ([Cloudflare's guide](https://developers.cloudflare.com/workers/configuration/environment-variables/), checked 2026-12-26 through a search summary only). Add all five, then select **Deploy**:
 
 | Type | Name | Value |
 |---|---|---|
@@ -98,7 +85,6 @@ In Cloudflare, open the Worker, then **Settings > Variables and Secrets > Add** 
 | Secret | `REQUEST_CREDENTIAL` | from your password manager |
 | Secret | `SPEND_CREDENTIAL` | from your password manager |
 | Secret | `OWNER_CREDENTIAL` | from your password manager |
-| Text | `ALERTS` | `chrome` |
 | Text | `PUBLIC_BASE_URL` | the address from Part 2, with nothing after `workers.dev` |
 
 For the first four, check that the type is **Secret** before you save. A **Text** value stays readable. Do not add `GATE_COMMIT`; each deploy sets it.
@@ -128,22 +114,18 @@ Then give Cloudflare's key fewer rights, if you can **(?)**. In **My Profile > A
 
 Check twice that you did not paste `SPEND_CREDENTIAL`.
 
-## Part 7: Set up this phone, and choose Chrome
+## Part 7: Set up this phone
 
-The setup tells the gate which Chrome is yours. The setting `ALERTS` tells it to use that Chrome.
+The setup tells the gate which Chrome is yours. All alerts go there, and nowhere else.
 
-You need `OWNER_CREDENTIAL`. If it is not in Cloudflare yet:
-
-1. In your password manager, generate one more password, with the same choices as in Part 1. It must be different from the others. Save it as `OWNER_CREDENTIAL`. **Never give it to Claude, and never type it in a chat.** Whoever has it can put their own phone in place of yours.
-2. In Cloudflare, open the Worker, then **Settings > Variables and Secrets > Add**. Choose the type **Secret**, enter the name, paste the value, and select **Deploy**.
-3. Open `<your address>/health`. It should still say `ok`. If it says `not configured`, the secret is too short, has a space, or is the same as another one.
+You need `OWNER_CREDENTIAL` from Part 1. **Never give it to Claude, and never type it in a chat.** Whoever has it can put their own phone in place of yours.
 
 ### Put the page on your Home screen
 
 Do this once. Chrome can take away the notification permission from sites you rarely use, but [not from installed web apps](https://blog.google/chromium/automatic-notification-permission/) (checked 2026-12-26).
 
 1. Open **Chrome** on your phone, not in an Incognito tab.
-2. **Type** the address yourself: `https://`, the rest of your address from Part 2, and `/setup`. If it says `not found`, the secret is not saved yet, or the new version is not deployed yet.
+2. **Type** the address yourself: `https://`, the rest of your address from Part 2, and `/setup`. If it says `gate is not configured`, go back to Part 5.
 3. Tap Chrome's **More** menu (three dots), then **Add to Home screen**, then **Install** **(?)**.
 4. Check that **Phone gate** is now among your apps, with a white lock on blue.
 
@@ -164,28 +146,7 @@ To look at the list later, open the page, paste the secret, and tap **Only show 
 
 Set the phone up again when you get a new phone, clear Chrome's data, or change `OWNER_CREDENTIAL` or `WEBHOOK_SECRET`. Only the newest setup works.
 
-### Choose Chrome
-
-If you added `ALERTS` in Part 4, do only steps 3 and 4.
-
-1. In Cloudflare, open the Worker, then **Settings > Variables and Secrets > Add**.
-2. Choose the type **Text**. The name is `ALERTS`, the value is `chrome`. Select **Deploy**.
-3. Open `<your address>/health`. It should say `ok`. If it says `not configured`, the value is not `chrome`, or `OWNER_CREDENTIAL` is missing. The gate refuses everything until you correct it.
-4. Tap your **Phone gate** icon, paste the secret, and tap **Only show the setups**. Under **How requests reach you** it should say **Through Chrome**. If it still says **Through ntfy**, check that the name is exactly `ALERTS`, and wait five minutes: part of the gate can still run with the old settings.
-
-From now on, the gate sends nothing to ntfy, and the buttons on old ntfy messages stop working. If an alert through Chrome fails, it does not go to ntfy instead. Claude can tell you, because the gate gives it the reason.
-
-Now do [Part 8](#part-8-try-it-task-26). Keep `NTFY_TOPIC` until that works.
-
-### Go back to ntfy
-
-Only if Chrome does not work for you.
-
-1. Check that `NTFY_TOPIC` is still under **Variables and Secrets**. If not, make a new one: another password as in Part 1, added with the type **Secret**. Then install the **ntfy** app, allow notifications, and add a subscription with that password as the topic name, on the server `ntfy.sh`.
-2. Change `ALERTS` to `ntfy`, or delete it, and select **Deploy**.
-3. Open `<your address>/health`. It should say `ok`.
-
-The phone setup stays, so you can choose Chrome again at any time. Whoever knows the topic can approve, so if it may have leaked, do not go back without a new one.
+Now do [Part 8](#part-8-try-it-task-26).
 
 ### If something else shows
 
@@ -202,7 +163,6 @@ The phone setup stays, so you can choose Chrome again at any time. Whoever knows
 | `The secret is empty, or has a character that no secret has` | Nothing was sent. Copy the secret from your password manager again |
 | `missing or wrong credential` | Paste the secret again |
 | `too many refused requests` | The secret is wrong, and too many wrong ones were tried today. The right one still works |
-| `not found (status 404)`, although the page opens | Part of the gate still runs with the settings from before you added the secret. Wait five minutes and try again |
 | `unknown decision (status 400)` | Part of the gate still runs the version from before this page. Nothing was saved. This can last five minutes after a deploy. Wait until `<your address>/health` says `ok`, then try again |
 
 Never include the secret when you tell Claude what you saw.
@@ -235,8 +195,6 @@ This is the full test. Nothing runs in it: the requests only ask, and wait for y
 
 The gate accepts at most 5 new requests an hour, so two are left for another try.
 
-If all three went right, task 2.6 is done. You can then delete `NTFY_TOPIC` in Cloudflare, and the subscription in the ntfy app, if you had them.
-
 ### If the test goes wrong
 
 | What you see | What to do |
@@ -251,17 +209,17 @@ If all three went right, task 2.6 is done. You can then delete `NTFY_TOPIC` in C
 | `Several requests are waiting` | Choose one, or tap its alert. The page shows one at a time |
 | `The gate did not answer` | Check the connection, then press again. Only one answer can count, so pressing twice does no harm |
 | `NOT RECORDED`, with a reason | Your answer did not count. Press again. If it repeats, tell Claude the reason. Without an answer, nothing runs |
+| `The gate had a problem` | It may or may not have your answer. Press again. For a merge, look at the pull request |
 | `This press changed nothing: already approved` or `already denied` | An earlier press did count. The page shows which one. **If you never pressed that, someone else did:** go to [If OWNER_CREDENTIAL leaks](#if-owner_credential-leaks) |
 | `this phone setup is not active` | The phone was set up again, or a secret changed, after this alert was sent. Ask for a new request. If you did not do that, look at the list of setups |
 
 | `notification_error` | What it means |
 |---|---|
-| `no phone is set up` | Chrome is chosen, but no setup is active. Set up the phone, as in Part 7 |
+| `no phone is set up` | No setup is active. Set up the phone, as in Part 7 |
 | `the push service answered 404`, or `410` | Chrome gave up the registration of this phone. Set it up again |
 | `the push service answered` another number | Google refused the alert. Set up the phone again. If it repeats, tell Claude the number |
 | `the push service did not answer in time`, or `could not be reached` | The alert may still arrive. If not, ask again later |
 | `the gate does not send to this push host` | Set up the phone again. If it repeats, tell Claude |
-| One that starts with `ntfy answered` | The gate still uses ntfy. Do [Choose Chrome](#choose-chrome) |
 
 After any of these, Claude must make a **new** request. A retry of the same one sends no second alert.
 
@@ -282,7 +240,7 @@ After this, one tap on **Approve** merges a pull request. The gate does it with 
 
 **On a private repository with GitHub's free plan, this does not stop a merge that goes around the gate.** GitHub enforces rules on `main` only for public repositories and paid plans ([GitHub's documentation](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/creating-rulesets-for-a-repository), checked 2026-12-27 in [its source](https://github.com/github/docs)). Anyone with write access, Claude included, can still merge directly. Only Claude's instructions tell it not to. Part 10 changes that.
 
-You need Chrome chosen (Part 7). GitHub's steps below come from the source of its documentation, read on 2026-12-27. Use Chrome, not the GitHub app. If a page is hard to use, turn on **Desktop site** in Chrome's menu.
+Your phone must be set up (Part 7). GitHub's steps below come from the source of its documentation, read on 2026-12-27. Use Chrome, not the GitHub app. If a page is hard to use, turn on **Desktop site** in Chrome's menu.
 
 ### Create the App
 
@@ -419,7 +377,6 @@ Do this if someone else may have seen the secret, or if there is a setup you did
 | `REQUEST_CREDENTIAL` | It can only ask and check. Replace it in Cloudflare and in Claude's connector. Deny any request you do not know |
 | `GITHUB_APP_PRIVATE_KEY` | Do [the steps below](#if-the-apps-key-leaks) at once |
 | `SPEND_CREDENTIAL` | It can use up an approval, but not give one. Replace it in Cloudflare and wherever the executor has it |
-| `NTFY_TOPIC` | It matters only while `ALERTS` is not `chrome`. Then whoever has it can approve. Choose Chrome, or make a new one and subscribe to it |
 
 If you may have typed `OWNER_CREDENTIAL` on a copy of the page, also delete the link or message that took you there.
 
@@ -447,6 +404,7 @@ The failed run shows one line with the reason. While you find out why, nothing u
 | `unexpected answer`, with any other status | Run the check again. If it repeats and began with a merge, go back to the previous version. Tell Claude the status, and what the address shows in your browser |
 | `the new version is not answering` | The deploy failed, or you went back to an older version. Look under **Deployments > View build history** |
 | `a setting is missing or wrong` | Open the Worker's logs (select the Worker, then **Observability**), then open `/health` again. A line can take a minute to appear. The log names the setting. Fix it as in Part 4 |
+| `merging is off` | Everything else works, but the gate merges nothing, and that includes a fix for this. Open the Worker's logs, then open `/health` again, and read the line that ends in `Refusing every merge`. It names the setting. Correct it as in [Part 9](#part-9-let-the-gate-merge-task-32). If no setting changed and this began with a merge, go back to the previous version |
 | `the gate's database is not working` | Open the Worker's logs, then open `/health` again, and read the line that starts `the gate's object did not answer`. If it mentions a limit, a free daily limit is probably used up **(?)**: going back does not help, so run the check again after 00:00 UTC. If not, and this began with a merge, go back to the previous version. Tell Claude what the line says. Your data is still there |
 | `the gate says "updating"`, `the attack check says "updating"`, or `the attack check is answering for another version` | Part of the gate still runs the older version. This can last five minutes after a deploy. Wait, then run the check again. If it repeats, tell Claude |
 | `the attack check says "the attack check did not run"` | The attacks could not be tried, so nothing is known about them. Open the Worker's logs, then open `/attack-check` again. If the new line mentions a limit, run the check again after 00:00 UTC **(?)**. If not, tell Claude what it says. Do not rely on this version until the check passes |
@@ -454,7 +412,7 @@ The failed run shows one line with the reason. While you find out why, nothing u
 
 If the run shows none of these lines, the check itself did not finish. Run it again, and tell Claude if it repeats.
 
-If no alert arrives, look at [If the test goes wrong](#if-the-test-goes-wrong). With ntfy, `ntfy answered 429` means one of [ntfy's limits](https://docs.ntfy.sh/publish/#limitations) is reached (checked 2026-12-26). Others on Cloudflare can use it up **(?)**, which is why the gate can now use Chrome.
+If no alert arrives, look at [If the test goes wrong](#if-the-test-goes-wrong).
 
 If a button on your phone fails or Claude cannot connect, but `/health` says `ok`, Cloudflare may be blocking that app with error 1010. Tell Claude. The way out is a web address of your own instead of `workers.dev`.
 
@@ -467,7 +425,7 @@ If a button on your phone fails or Claude cannot connect, but `/health` says `ok
 
 Your requests and audit log stay as they are. The Health workflow fails until `main` is deployed again, because it expects the newest version.
 
-Do not go back to a version from before you replaced a leaked secret, because the old secret comes back with it. The other settings of that time come back too. So a version from before you chose Chrome uses ntfy again, and refuses everything if it finds no `NTFY_TOPIC`. A version from before Part 4 has no secrets, so it refuses everything. One from before Part 9 does not merge: Approve is then only recorded.
+Do not go back to a version from before you replaced a leaked secret, because the old secret comes back with it. The other settings of that time come back too. **Do not go back to a version from before you chose Chrome:** it sends no alert to Chrome. A version from before Part 4 has no secrets, so it refuses everything. One from before Part 9 does not merge: Approve is then only recorded.
 
 ## Stopping the gate at once
 

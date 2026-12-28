@@ -23,35 +23,32 @@ interface SetupRow extends Subscription {
 export class PhoneSetups {
   constructor(
     private db: GateDatabase,
-    private secrets: { webhookSecret: string; ownerCredential?: string },
+    private secrets: { webhookSecret: string; ownerCredential: string },
     private now: () => number = Date.now,
   ) {}
 
   // Covers the whole row and both secrets. So a changed secret ends the setup,
   // and a row that someone else added is not valid. WEBHOOK_SECRET is the key,
   // so the database alone does not help to guess OWNER_CREDENTIAL.
-  private seal(row: Omit<SetupRow, "seal">, ownerCredential: string): string {
+  private seal(row: Omit<SetupRow, "seal">): string {
     return hmac(this.secrets.webhookSecret,
-      JSON.stringify(["phone setup row", ownerCredential, row.number, row.id, row.endpoint, row.p256dh, row.auth, row.created_at]));
+      JSON.stringify(["phone setup row", this.secrets.ownerCredential, row.number, row.id, row.endpoint, row.p256dh, row.auth, row.created_at]));
   }
 
   active(): SetupRow | null {
-    const { ownerCredential } = this.secrets;
     const [row] = this.db.all<SetupRow>("SELECT * FROM phone_setups ORDER BY number DESC LIMIT 1");
-    return row && ownerCredential !== undefined && sameHex(row.seal, this.seal(row, ownerCredential)) ? row : null;
+    return row && sameHex(row.seal, this.seal(row)) ? row : null;
   }
 
   // Makes this phone the active one, and returns the one that was. The caller
   // must have checked OWNER_CREDENTIAL.
   add({ endpoint, p256dh, auth }: Subscription): SetupRow | null {
-    const { ownerCredential } = this.secrets;
-    if (ownerCredential === undefined) throw new Error("OWNER_CREDENTIAL is not set");
     return this.db.transaction(() => {
       const replaced = this.active();
       const [{ number }] = this.db.all<{ number: number }>("SELECT COALESCE(MAX(number), 0) + 1 AS number FROM phone_setups");
       const row = { number, id: randomBytes(8).toString("hex"), endpoint, p256dh, auth, created_at: this.now() };
       this.db.all("INSERT INTO phone_setups (number, id, endpoint, p256dh, auth, seal, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        number, row.id, endpoint, p256dh, auth, this.seal(row, ownerCredential), row.created_at);
+        number, row.id, endpoint, p256dh, auth, this.seal(row), row.created_at);
       return replaced;
     });
   }

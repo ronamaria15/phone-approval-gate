@@ -8,9 +8,9 @@ export interface Command {
   args: string[];
 }
 
-// Together these keep the whole action in one ntfy message (limit 4096 bytes).
-// The first counts characters as shown. The second counts them as written, and
-// each can take six when shown.
+// Together these keep the whole action short enough to read on a phone (ADR 0006
+// and ADR 0017). The first counts characters as shown. The second counts them as
+// written, and each can take six when shown.
 const MAX_SHOWN_LENGTH = 1000;
 export const MAX_SUMMARY_LENGTH = 200;
 

@@ -6,15 +6,14 @@ import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 export const SECRET = "s".repeat(32); // the shortest secret the gate accepts
 export const REQUEST_CREDENTIAL = "r".repeat(32);
 export const SPEND_CREDENTIAL = "p".repeat(32);
+export const OWNER_CREDENTIAL = "o".repeat(32);
 
 // A complete, valid configuration. None of these values are real.
 export const CONFIG: Record<string, string> = {
   WEBHOOK_SECRET: SECRET,
   REQUEST_CREDENTIAL,
   SPEND_CREDENTIAL,
-  NTFY_TOPIC: "t".repeat(32),
-  NTFY_TOKEN: "k".repeat(32),
-  NTFY_SERVER: "https://ntfy.example",
+  OWNER_CREDENTIAL,
   PUBLIC_BASE_URL: "https://gate.example",
 };
 
@@ -35,7 +34,7 @@ const workers = { deployed: "worker.js", test: "test/test-worker.js" };
 export interface Options {
   bindings?: Record<string, string>;
   dataDir?: string; // in memory when not set
-  // Stands in for every server the Worker calls, which should only be ntfy.
+  // Stands in for every server the Worker calls, which should only be Google and GitHub.
   outbound?: (request: { url: string; headers: { get(name: string): string | null }; text(): Promise<string> }) => Promise<Response>;
 }
 

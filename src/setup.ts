@@ -46,9 +46,8 @@ export function pageResponse(body: BodyInit | null, init: ResponseInit): Respons
 }
 
 // Answers the page's two calls. The caller has shown OWNER_CREDENTIAL.
-export async function handleSetup(pathname: string, body: string, { setups, channel, from, limitMs, keepRunning, refuse }: {
+export async function handleSetup(pathname: string, body: string, { setups, from, limitMs, keepRunning, refuse }: {
   setups: PhoneSetups;
-  channel: "chrome" | "ntfy"; // the way that requests reach the owner now
   from: string;    // the gate's own address
   limitMs: number; // for the push service's answer
   keepRunning: (work: Promise<unknown>) => void; // finishes this even if the caller is gone
@@ -56,7 +55,7 @@ export async function handleSetup(pathname: string, body: string, { setups, chan
 }): Promise<Response> {
   const key = await setups.pushKey();
   const { publicKey } = key;
-  if (pathname === "/setup/list") return Response.json({ publicKey, channel, setups: setups.list() });
+  if (pathname === "/setup/list") return Response.json({ publicKey, setups: setups.list() });
   if (pathname !== "/setup/save") return new Response("not found", { status: 404 });
 
   const phone = await readSubscription(body);
@@ -84,7 +83,7 @@ export async function handleSetup(pathname: string, body: string, { setups, chan
     : `${host} refused the test alert (status ${status}). This phone is set up, but alerts do not reach it.`;
   console.error(`phone set up. ${alert}`);
   return Response.json({
-    publicKey, channel, setups: setups.list(), alert,
+    publicKey, setups: setups.list(), alert,
     replaced: replaced && { id: replaced.id, at: replaced.created_at },
   });
 }

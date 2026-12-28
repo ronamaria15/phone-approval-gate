@@ -8,11 +8,11 @@ import { runInNewContext } from "node:vm";
 import type { ApprovalRequest } from "../approvals.js";
 import { signDecision } from "../sign.js";
 import { unfinishedBody } from "./helpers.js";
-import { CONFIG, REQUEST_CREDENTIAL, SPEND_CREDENTIAL, simulate } from "./simulator.js";
+import { oldSignature } from "./phone.js";
+import { CONFIG, OWNER_CREDENTIAL, REQUEST_CREDENTIAL, SPEND_CREDENTIAL, simulate } from "./simulator.js";
 
 // Setting up the owner's one phone (ADR 0009 and ADR 0011).
 const GATE = "https://gate.example";
-const OWNER_CREDENTIAL = "o".repeat(32);
 const PUSH = "https://fcm.googleapis.com/fcm/send/private-address";
 const PAGES = ["/setup", "/setup.js", "/setup-worker.js", "/setup.webmanifest", "/setup-icon-192.png", "/setup-icon-512.png"];
 const CALLS = ["/setup/list", "/setup/save"];
@@ -29,7 +29,7 @@ function subscription(name = "private-address") {
 interface Push { url: string; method: string; headers: Record<string, string>; body: string }
 interface Answer { publicKey: string; setups: { id: string; at: number; active: boolean }[]; replaced?: { id: string; at: number } | null; alert?: string }
 
-function start(t: TestContext, { bindings = { ...CONFIG, OWNER_CREDENTIAL }, answer = async () => new Response(null, { status: 201 }), dataDir }:
+function start(t: TestContext, { bindings = CONFIG, answer = async () => new Response(null, { status: 201 }), dataDir }:
   { bindings?: Record<string, string>; answer?: (push: Push) => Promise<Response>; dataDir?: string } = {}) {
   const pushes: Push[] = [];
   const replies: string[] = [];
@@ -62,18 +62,15 @@ function start(t: TestContext, { bindings = { ...CONFIG, OWNER_CREDENTIAL }, ans
     setUp: (name?: string) => good("/setup/save", subscription(name)),
     list: () => good("/setup/list"),
     create: async () => (await callObject("/test/create", JSON.stringify({ type: "t", target: "t", params: {}, summary: "s" }))).json() as Promise<ApprovalRequest>,
-    // Presses a button that was signed for this setup, or for none, as ntfy's are.
-    press: async (request: ApprovalRequest, setup?: string, { signedFor = setup as string | null | undefined, decision = "approved" } = {}) => {
-      const params = new URLSearchParams({ request: request.id, decision, expires: String(request.expiresAt),
-        sig: signDecision(CONFIG.WEBHOOK_SECRET, request.id, decision, request.expiresAt, signedFor ?? undefined) });
-      if (setup === undefined) return (await call(`/decide?${params}`, { headers: {} })).status;
-      params.set("setup", setup);
-      return (await call("/decide", { headers: { Authorization: `Signed ${params}` } })).status;
-    },
+    // Presses Approve for this setup, with a signature that names it or another.
+    press: async (request: ApprovalRequest, setup: string, sig = sign(request, setup)) =>
+      (await call("/decide", { headers: { Authorization: `Signed ${new URLSearchParams({ request: request.id, decision: "approved", expires: String(request.expiresAt), setup, sig })}` } })).status,
     kept: async () => (await callObject("/test/kept")).json() as Promise<{ done: boolean }[]>, // work that outlives its caller
     sql: async (query: string) => (await callObject("/test/sql", query)).json() as Promise<any[]>,
   };
 }
+
+const sign = (request: ApprovalRequest, setup: string) => signDecision(CONFIG.WEBHOOK_SECRET, request.id, "approved", request.expiresAt, setup);
 
 function folder(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "setup-test-"));
@@ -131,7 +128,7 @@ test("a wrong secret is refused, logged, and counted, and sets up nothing", asyn
   const attempts: Record<string, string>[] = [
     {}, bearer("x".repeat(32)), bearer(OWNER_CREDENTIAL.slice(1)), bearer(`${OWNER_CREDENTIAL}o`), { Authorization: OWNER_CREDENTIAL },
     bearer(REQUEST_CREDENTIAL), bearer(SPEND_CREDENTIAL), // Claude's credential and the executor's
-    bearer(CONFIG.WEBHOOK_SECRET), bearer(CONFIG.NTFY_TOPIC),
+    bearer(CONFIG.WEBHOOK_SECRET),
   ];
   for (const path of CALLS) {
     for (const headers of attempts) {
@@ -154,7 +151,7 @@ test("a wrong secret is refused, logged, and counted, and sets up nothing", asyn
     { place: "mcp", reason: "other_credential", count: 1 },
     { place: "setup", reason: "missing_credential", count: 6 },
     { place: "setup", reason: "other_credential", count: 4 },
-    { place: "setup", reason: "wrong_credential", count: 12 },
+    { place: "setup", reason: "wrong_credential", count: 10 },
     { place: "setup", reason: "wrong_method", count: 2 },
     { place: "spend", reason: "other_credential", count: 1 },
   ]);
@@ -262,15 +259,14 @@ test("a replaced phone is told, and its signatures are refused and logged", asyn
   assert.equal(await press(request, before.id), 409);
   assert.deepEqual(await sql("SELECT status FROM requests"), [{ status: "pending" }]);
   // Naming the new phone, or none, does not help: the signature names the old one.
-  assert.equal(await press(request, now.id, { signedFor: before.id }), 403);
-  assert.equal(await press(request, undefined, { signedFor: before.id }), 403);
-  assert.equal(await press(request, "", { signedFor: before.id }), 403);
-  // Nor can an ntfy signature pass for a phone's.
-  assert.equal(await press(request, now.id, { signedFor: null }), 403);
+  assert.equal(await press(request, now.id, sign(request, before.id)), 403);
+  assert.equal(await press(request, "", sign(request, before.id)), 403);
+  // Nor can a signature that was made for ntfy pass for a phone's.
+  assert.equal(await press(request, now.id, oldSignature(request)), 403);
   assert.equal(await press(request, now.id), 200);
   assert.deepEqual(await sql("SELECT event, detail_json FROM events WHERE event <> 'requested' ORDER BY seq"), [
     { event: "rejected", detail_json: JSON.stringify({ reason: "this phone setup is not active", setup: before.id }) },
-    ...Array(4).fill({ event: "rejected", detail_json: '{"reason":"invalid signature"}' }),
+    ...Array(3).fill({ event: "rejected", detail_json: '{"reason":"invalid signature"}' }),
     { event: "decided", detail_json: JSON.stringify({ decision: "approved", via: "phone", setup: now.id }) },
   ]);
 
@@ -343,14 +339,7 @@ test("changing the secret stops the phone, its signatures, and any fallback to a
   const third = start(t, { dataDir });
   assert.deepEqual((await third.list()).setups.map(({ active }) => active), [false, false, false]);
   for (const { id } of [renewed, phone]) assert.equal(await third.press(request, id), 409);
-  await third.mf.dispose();
-
-  // Without the secret, no phone is active either, and ntfy's buttons still work.
-  const none = start(t, { dataDir, bindings: CONFIG });
-  assert.equal(await none.press(request, renewed.id), 409);
-  assert.deepEqual(await none.sql("SELECT status FROM requests"), [{ status: "pending" }]);
-  assert.equal(await none.press(request), 200);
-  assert.deepEqual(await none.sql("SELECT detail_json FROM events WHERE event = 'decided'"), [{ detail_json: '{"decision":"approved","via":"phone"}' }]);
+  assert.deepEqual(await third.sql("SELECT status FROM requests"), [{ status: "pending" }]);
 });
 
 test("a row that someone else added makes no phone active", async (t) => {
@@ -379,23 +368,22 @@ test("the setup stays when the test alert fails, and the answer says so", async 
   assert.doesNotMatch(logs.join("\n"), /private-address|elsewhere/);
 });
 
-test("without OWNER_CREDENTIAL only the setup is closed", async (t) => {
-  const { call, pushes, sql } = start(t, { bindings: CONFIG });
-  for (const path of [...PAGES, ...CALLS]) {
+test("without OWNER_CREDENTIAL the gate refuses everything", async (t) => {
+  const { OWNER_CREDENTIAL: _, ...bindings } = CONFIG;
+  const { call, pushes } = start(t, { bindings });
+  for (const path of [...PAGES, ...CALLS, "/approve", "/approve/show", "/decide", "/mcp", "/spend"]) {
     for (const origin of [GATE, "http://gate.example"]) {
       for (const method of ["GET", "POST"]) {
         // Also with no secret at all, which must not count as a match.
-        for (const headers of [{}, bearer(""), bearer("undefined"), bearer(OWNER_CREDENTIAL)] as Record<string, string>[]) {
+        for (const headers of [{}, bearer(""), bearer("undefined"), bearer(OWNER_CREDENTIAL), bearer(REQUEST_CREDENTIAL), bearer(SPEND_CREDENTIAL)] as Record<string, string>[]) {
           const res = await call(path, { method, headers, origin });
-          assert.deepEqual([res.status, res.text], [404, "not found"], `${method} ${origin}${path}`);
+          assert.deepEqual([res.status, res.text], [503, "gate is not configured"], `${method} ${origin}${path}`);
         }
       }
     }
   }
   assert.equal(pushes.length, 0);
-  assert.deepEqual(await sql("SELECT * FROM refusals"), []);
-  assert.equal((await call("/health", { method: "GET" })).status, 200);
-  assert.equal((await call("/spend", { headers: bearer(SPEND_CREDENTIAL), body: { request_id: "nope", hash: "x" } })).status, 409);
+  assert.match((await call("/health", { method: "GET" })).text, /not configured/);
 });
 
 test("the pages hold no secret, load nothing from outside, and are never stored or framed", async (t) => {
@@ -471,7 +459,7 @@ test("an empty push shows that a phone was set up, and tells an open page", asyn
 // Runs the real page script against the real Worker, with a stand-in for the
 // parts that only a phone has.
 async function openPage(gate: ReturnType<typeof start>, { endpoint = PUSH, permission = "granted", worker = "current" as "none" | "current" | "old" | "offline", google = "answers" as "answers" | "refuses" | "is silent" } = {}) {
-  const elements: Record<string, any> = Object.fromEntries(["secret", "set-up", "list", "host", "status", "alert", "setups", "channel", "worker"].map((id) => [id, { value: "", textContent: "" }]));
+  const elements: Record<string, any> = Object.fromEntries(["secret", "set-up", "list", "host", "status", "alert", "setups", "worker"].map((id) => [id, { value: "", textContent: "" }]));
   const shown = { setups: [] as string[] };
   elements.setups.replaceChildren = (...items: { textContent: string }[]) => { shown.setups = items.map((item) => item.textContent); };
   const steps: string[] = [];
@@ -556,20 +544,15 @@ test("the page sets up the phone, lists every setup, and says when it replaced o
   assert.equal(third.elements.alert.textContent, "");
 });
 
-test("the page says which way requests come, and whether an earlier phone has the new alert script", async (t) => {
-  const chrome = await openPage(start(t, { bindings: { ...CONFIG, OWNER_CREDENTIAL, ALERTS: "chrome" } }), { worker: "old" });
-  assert.match(chrome.elements.worker.textContent, /^Checking/);
-  chrome.activate();
-  assert.match(chrome.elements.worker.textContent, /is up to date/);
-  assert.deepEqual(chrome.steps, []); // no new setup
-  await chrome.tap("list");
-  assert.match(chrome.elements.channel.textContent, /^Through Chrome/);
-
+test("the page says whether an earlier phone has the new alert script", async (t) => {
   const gate = start(t);
-  const ntfy = await openPage(gate);
-  assert.match(ntfy.elements.worker.textContent, /is up to date/);
-  await ntfy.tap("list");
-  assert.match(ntfy.elements.channel.textContent, /^Through ntfy/);
+  const old = await openPage(gate, { worker: "old" });
+  assert.match(old.elements.worker.textContent, /^Checking/);
+  old.activate();
+  assert.match(old.elements.worker.textContent, /is up to date/);
+  assert.deepEqual(old.steps, []); // no new setup
+
+  assert.match((await openPage(gate)).elements.worker.textContent, /is up to date/);
   assert.match((await openPage(gate, { worker: "offline" })).elements.worker.textContent, /^Could not check/);
   assert.equal((await openPage(gate, { worker: "none" })).elements.worker.textContent, "");
 });

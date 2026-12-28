@@ -1,6 +1,6 @@
 # 0012: Real alerts through Chrome, and the approval page
 
-- **Status:** Accepted when the owner merges this
+- **Status:** Accepted when the owner merges this. ADR 0017 removes ntfy and the setting `ALERTS` (points 1 and 2).
 - **Date:** 2026-12-26
 
 ## Context

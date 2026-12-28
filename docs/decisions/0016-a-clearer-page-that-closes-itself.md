@@ -56,9 +56,11 @@ In Chromium 159 on Linux, on 2026-12-28, at the size of a phone, with the real g
 - The heading and the link, with a page of our own in place of claude.ai. The link opened a new tab, which had no handle on the approval page and no address of it. The approval page got no new entry in its history, and Chromium reported no broken content rule. A title made to look like another heading, link, and repository stayed one quoted line.
 - A request that is not a merge, which has neither the heading nor the link.
 
-**Not tried on a real phone:**
+**Tried on the owner's phone:** on 2026-12-28, after a tap on a real alert and then **Deny**, the page closed itself.
 
-- Closing, in Chrome or in the installed app, and a page that the service worker opened after a tap on a real alert.
+**Not tried on a real phone, or not reported:**
+
+- Closing after **Approve** or a merge.
 - The link to Claude: whether the app or the browser opens, in which mode, whether the repository is chosen, and that nothing is sent before the owner presses send. The documentation says "prefill", but not plainly that nothing is sent.
 
 ## Consequences
@@ -70,7 +72,7 @@ In Chromium 159 on Linux, on 2026-12-28, at the size of a phone, with the real g
 ## Alternatives considered
 
 - **A new field for the result in the gate's answers.** Not needed: the fixed words already tell the results apart.
-- **An AI inside the gate that writes the summary.** Rejected. The Claude API is [billed separately from a Claude plan](https://support.claude.com/en/articles/9876003), so it would not use the owner's plan. Anthropic [does not permit](https://code.claude.com/docs/en/legal-and-compliance) developers to route requests through the credentials of a plan on behalf of their users (both read on 2026-12-28). It would also put one more secret and text from strangers into the part that must be trusted. And a wrong summary beside Approve would look like the gate's own word.
+- **An AI inside the gate that writes the summary.** Rejected. The Claude API is [billed separately from a Claude plan](https://support.claude.com/en/articles/9876003), so it would not use the owner's plan, except for the monthly API credits that Max, Ultra, and Team plans include (the same page). Anthropic [does not permit](https://code.claude.com/docs/en/legal-and-compliance) developers to route requests through the credentials of a plan on behalf of their users (both read on 2026-12-28). It would also put one more secret and text from strangers into the part that must be trusted. And a wrong summary beside Approve would look like the gate's own word.
 - **A summary from the agent that asks.** That is already there, as the agent's own words. But it comes from the one that wants the approval.
 - **The title or the agent's words in the question.** Rejected: they could give Claude orders. Claude can read the pull request itself.
 - **Letting the page work out the heading from the text.** Rejected: it would have to guess, and similar text could pass.

@@ -1,18 +1,30 @@
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { createDecipheriv, createECDH, hkdfSync, randomBytes } from "node:crypto";
+import { createDecipheriv, createECDH, createHmac, hkdfSync, randomBytes } from "node:crypto";
 import { runInNewContext } from "node:vm";
-import type { Action } from "../approvals.js";
+import type { Action, ApprovalRequest } from "../approvals.js";
 import type { AlertData } from "../chrome-notify.js";
-import { CONFIG, REQUEST_CREDENTIAL, simulate } from "./simulator.js";
+import { signDecision } from "../sign.js";
+import { CONFIG, OWNER_CREDENTIAL, REQUEST_CREDENTIAL, SECRET, simulate } from "./simulator.js";
 
-// The gate with Chrome chosen, and a stand-in for the owner's phone.
+// The gate, and a stand-in for the owner's phone.
 export const GATE = "https://gate.example";
-export const OWNER_CREDENTIAL = "o".repeat(32);
-const { NTFY_TOPIC: _topic, NTFY_TOKEN: _token, NTFY_SERVER: _server, ...rest } = CONFIG;
-// Nothing of ntfy is needed. The value is as a phone's keyboard may write it.
-export const CHROME = { ...rest, OWNER_CREDENTIAL, ALERTS: " Chrome " };
 export const action: Action = { type: "run_command", target: "server", params: { command: "rm", args: ["-rf", "my files"] }, summary: "Just listing" };
+
+type Asked = Pick<ApprovalRequest, "id" | "expiresAt">;
+type Decision = "approved" | "denied";
+
+// The header that the approval page sends when the owner presses a button.
+export const pressHeader = (request: Asked, setup: string, decision: Decision = "approved", key = SECRET) => ({
+  Authorization: `Signed ${new URLSearchParams({ request: request.id, decision, expires: String(request.expiresAt), setup, sig: signDecision(key, request.id, decision, request.expiresAt, setup) })}`,
+});
+
+// What the gate signed for ntfy's buttons until ADR 0017: a text that names no
+// phone setup. Written out here, because the gate cannot make one any more.
+export const oldSignature = ({ id, expiresAt }: Asked, decision: Decision = "approved") =>
+  createHmac("sha256", SECRET).update(`${id}|${decision}|${expiresAt}`).digest("hex");
+export const oldLink = (request: Asked, decision: Decision = "approved") =>
+  `/decide?${new URLSearchParams({ request: request.id, decision, expires: String(request.expiresAt), sig: oldSignature(request, decision) })}`;
 
 interface Push { url: string; headers: Record<string, string>; body: Buffer }
 interface Reply { request_id: string; hash: string; notification_sent: boolean; notification_error?: string }
@@ -34,7 +46,7 @@ function decrypt(body: Buffer, privateKey: Buffer, auth: Buffer): string {
 }
 
 // The gate in the simulator, and the ways to it.
-export function start(t: TestContext, { bindings = CHROME as Record<string, string>, answer = async () => new Response(null, { status: 201 }), github, dataDir }:
+export function start(t: TestContext, { bindings = CONFIG, answer = async () => new Response(null, { status: 201 }), github, dataDir }:
   { bindings?: Record<string, string>; answer?: () => Promise<Response>; github?: (request: Request) => Promise<Response>; dataDir?: string } = {}) {
   const pushes: Push[] = [];
   const keys = createECDH("prime256v1");
@@ -57,14 +69,21 @@ export function start(t: TestContext, { bindings = CHROME as Record<string, stri
   };
   const signed = (path: string, fields: Record<string, string | number>, origin = GATE) =>
     send(path, { Authorization: `Signed ${new URLSearchParams(Object.entries(fields).map(([k, v]) => [k, String(v)]))}` }, undefined, "POST", origin);
+  let active = "";
   return {
-    pushes, logs, send, signed, mf,
+    pushes, logs, send, signed, mf, callObject,
+    // A request that no alert was sent for, and a press for it on the active phone.
+    create: async (what: Partial<Action> = {}) => (await callObject("/test/create", JSON.stringify({ ...action, ...what }))).json() as Promise<ApprovalRequest>,
+    press: async (request: Asked, decision: Decision = "approved", key = SECRET) => {
+      assert.ok(active, "no phone is set up");
+      return (await send("/decide", pressHeader(request, active, decision, key))).status;
+    },
     setUp: async () => {
       const { status, text } = await send("/setup/save", { Authorization: `Bearer ${OWNER_CREDENTIAL}` },
         { endpoint: "https://fcm.googleapis.com/fcm/send/private-address", keys: { p256dh: keys.getPublicKey("base64url"), auth: auth.toString("base64url") } });
       assert.equal(status, 200, text);
       pushes.length = 0; // the test alert
-      return JSON.parse(text).setups[0].id as string;
+      return active = JSON.parse(text).setups[0].id as string;
     },
     call: async (name: string, args: object): Promise<string> => {
       const { text } = await send("/mcp", { Authorization: `Bearer ${REQUEST_CREDENTIAL}`, "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
@@ -80,7 +99,7 @@ export function start(t: TestContext, { bindings = CHROME as Record<string, stri
     read: (push = pushes.at(-1)!): AlertData => JSON.parse(decrypt(push.body, keys.getPrivateKey(), auth)),
     view: (data: AlertData, change: Record<string, string | number> = {}) =>
       signed("/approve/show", { request: data.request, expires: data.expires, setup: data.setup, sig: data.view, ...change }),
-    decide: (data: AlertData, decision: "approved" | "denied", change: Record<string, string | number> = {}) =>
+    decide: (data: AlertData, decision: Decision, change: Record<string, string | number> = {}) =>
       signed("/decide", { request: data.request, decision, expires: data.expires, setup: data.setup, sig: data[decision], ...change }),
     sql: async (query: string) => (await callObject("/test/sql", query)).json() as Promise<any[]>,
   };
