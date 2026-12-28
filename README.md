@@ -57,7 +57,7 @@ Ordered from what we'll build first to what we're aiming for.
 - **Phase 1, step 4 (done in code):** single-use approvals and an executor that runs an action only with a valid, unused approval (ADR 0004).
 - **Phase 2, hosting (in progress):** the same rules now also run on a Cloudflare Worker that stores requests and decisions in a Durable Object (ADR 0005). Remote agents can ask and check over HTTPS, and a remote executor can spend an approval (ADR 0006). Floods and oversized requests are limited (ADR 0007). Each merge deploys it once the tests pass, and a health check reports a bad deploy (ADR 0008). It is tested in Cloudflare's local simulator, and the owner has connected Cloudflare, following [docs/SETUP.md](docs/SETUP.md).
 - **Phase 2, alerts through Chrome (done, and tried by the owner on a real phone):** ntfy refused alerts from Cloudflare, so the gate can send them through Chrome (ADR 0009). The owner sets up one phone at `/setup` (ADR 0011) and chooses Chrome with the setting `ALERTS`. Tapping the alert opens a page of the gate that shows the whole request, with Approve and Deny (ADR 0012). Without the setting, ntfy works as before.
-- **First real gated action (built, not yet tried with the real GitHub):** the gate merges a pull request right after the owner approves it (ADR 0013 and ADR 0014). It stays off until the owner adds the settings, following Part 9 of [docs/SETUP.md](docs/SETUP.md) (task 3.2).
+- **First real gated action (tried with the real GitHub on 2026-12-27):** the gate merges a pull request right after the owner approves it (ADR 0013, ADR 0014, and ADR 0015). It stays off until the owner adds the settings, following Part 9 of [docs/SETUP.md](docs/SETUP.md).
 
 ## Running a gated action
 

@@ -118,6 +118,7 @@ export class Merger {
     const passed = Promise.all(checks.map((name) => repo.requireCheck(commit, name)));
     passed.catch(() => {}); // it is awaited below, unless something else fails first
     for (;;) {
+      let reason = "GitHub has not finished checking for conflicts";
       const [pull, main] = await Promise.all([repo.pull(number), repo.main()]);
       const no = pull.number !== number ? "GitHub gave an unexpected answer"
         : pull.merged ? "the pull request is already merged"
@@ -139,8 +140,10 @@ export class Merger {
           await passed;
           return { pull, main, tree };
         }
+        // GitHub may not make a new trial by itself after another merge (ADR 0015).
+        if (parents[1] === commit) reason = "main has moved since GitHub last tried this merge. Merge main into the branch, wait for the checks, then ask again with the new commit";
       }
-      if (Date.now() + this.times.pauseMs + this.times.callMs >= repo.deadline) throw new NotMerged("GitHub has not finished checking for conflicts");
+      if (Date.now() + this.times.pauseMs + this.times.callMs >= repo.deadline) throw new NotMerged(reason);
       await new Promise((resolve) => setTimeout(resolve, this.times.pauseMs));
     }
   }

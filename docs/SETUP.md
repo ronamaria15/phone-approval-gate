@@ -353,7 +353,7 @@ Ask Claude for three harmless pull requests, such as a corrected word. **Approve
 2. **Deny.** Press **Deny** for the second. It stays open.
 3. **A newer commit.** Ask for the third, but do not answer. Let Claude push one more commit to it. Then press **Approve**. The page should say **NOT merged: the pull request has another newest commit**.
 
-After the first merge, wait until `/health` shows the new commit before you go on.
+After the first merge, wait until `/health` shows the new commit. Then let Claude merge `main` into the other two and wait for their checks, because GitHub may not try them again by itself.
 
 ### If a merge does not happen
 
@@ -369,6 +369,7 @@ Claude hears the same reasons, some before you are even asked. After any of thes
 | `main changed in the meantime, or GitHub did not allow this merge` | Ask again. If it repeats, and the pull request changes files in `.github/workflows`, merge it by hand on GitHub: the App may not change those **(?)** |
 | `GitHub did not answer`, or `answered with status` | Wait and ask again. If it repeats, tell Claude the number |
 | `GitHub has not finished checking for conflicts` | Ask again in a minute |
+| `main has moved since GitHub last tried this merge` | Something else was merged first. Tell Claude to merge `main` into the branch, wait for the checks, and ask again |
 | **NOT KNOWN whether it was merged** | Look at the pull request, and at the newest commit on `main`, before you ask again |
 | **The merge is still running** | Tap **Try again** |
 
