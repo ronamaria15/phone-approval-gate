@@ -356,7 +356,7 @@ Do this if someone else may have seen the secret, or if there is a setup you did
    - **You do not know one, but only in another repository?** Ask Claude for a pull request there that undoes it. Merge it yourself, in [the emergency way](#part-10-let-only-the-gate-change-main-task-33) if that repository has the rule. Then go on with step 3. The gate's other secrets are not affected.
 
 3. In your password manager, make a new `OWNER_CREDENTIAL` **and** a new `WEBHOOK_SECRET`, as in Part 1. Add both in Cloudflare, as in Part 4. This starts the gate again.
-4. Turn `workers.dev` back on. Under **Settings > Builds**, select **Connect**, and fill in the fields as in Part 2. Check that preview builds are still off. Then do Part 5, steps 1 to 3. If `/health` shows an older commit than `main`, finish step 5, and then merge a harmless pull request: connecting starts no build, but a merge does.
+4. Turn `workers.dev` back on. Under **Settings > Builds**, select **Connect**, and fill in the fields as in Part 2. Check that preview builds are still off. Then do Part 5, steps 1 to 3. If `/health` shows an older commit than `main`, finish step 5, and then merge a harmless pull request: connecting alone may not start a build, but a merge does.
 5. Open the page **with your own icon**, and set up this phone again. The old setups stay in the list, but only yours, at the top, should say **ACTIVE**. Alerts from before the change no longer work, so swipe them away.
 6. **Never go back to a version from before the change.** The old secrets come back with it.
 
@@ -377,25 +377,25 @@ Whoever has the key can change the code of every repository that the App is inst
 1. **Block the App now:** on GitHub, **Settings > Applications > Installed GitHub Apps > Configure > Suspend** ([GitHub's guide](https://docs.github.com/en/apps/using-github-apps/reviewing-and-modifying-installed-github-apps)). This matters, because deleting a key may not end the access tokens already made with it, and those last up to an hour.
 2. On the App's page, open **Credentials > Key pairs**. Tap **New key**, because GitHub does not let you delete the only one. Then tap **Delete** next to the old one.
 3. Look at the newest changes in **every** repository on the App's list, on `main` and on the other branches, as in step 2 of [If OWNER_CREDENTIAL leaks](#if-owner_credential-leaks). **If you do not know one on `main` of `phone-approval-gate`, do not do step 4.** Go to [If the gate itself was changed](#if-the-gate-itself-was-changed). If it is anywhere else, undo it there, as in that step 2.
-4. Replace `GITHUB_APP_PRIVATE_KEY` in Cloudflare with the new key, as in [Add the key](#add-the-key), from step 2 on. Then choose **Unsuspend** on the page from step 1.
+4. Replace `GITHUB_APP_PRIVATE_KEY` in Cloudflare with the new key, as in [Add the key](#add-the-key), from step 2 on. **Only when more than an hour has passed since you suspended the App,** choose **Unsuspend** on the page from step 1. Before that, a thief's access token could work again.
 
 ### If the gate itself was changed
 
 Do this if `main` of `phone-approval-gate` has, or had, a change you do not know. The changed gate could read every secret it had, and its build could read Cloudflare's key for builds. It could read new secrets too, so **add none before step 6**.
 
 1. [Stop the gate](#stopping-the-gate-at-once), if you have not yet. Then **suspend the App**, as in step 1 of [If the App's key leaks](#if-the-apps-key-leaks).
-2. Ask Claude for a pull request that undoes every change you do not know, and look at what it changes. **Do not merge it yet.** If nothing is left to undo, ask for a harmless one, because only a merge starts the build in step 4.
-3. In Cloudflare, open **My Profile > API Tokens** and delete the token made for builds. Then open the Worker, select **Settings > Builds > Connect**, and fill in the fields as in Part 2. For **API token**, choose **Create new token**. Check that preview builds are off. Connecting starts no build. The next merge does.
-4. Merge the pull request yourself, in [the emergency way](#part-10-let-only-the-gate-change-main-task-33), because the gate cannot. If another repository has a change you do not know, undo it the same way.
+2. **Now that the App is suspended, look at Activity again,** in every repository on the App's list, on `main` and on the other branches. Everything you do not know gets undone: ask Claude for a pull request in each of those repositories, and look at what it changes. **Do not merge any yet.** If nothing is left to undo in `phone-approval-gate`, ask for a harmless one there, because step 4 needs a merge to start the build.
+3. In Cloudflare, open **My Profile > API Tokens** and delete the token made for builds. Then open the Worker, select **Settings > Builds > Connect**, and fill in the fields as in Part 2. For **API token**, choose **Create new token**. Check that preview builds are off. Connecting alone may not start a build. The next merge does.
+4. Merge all the pull requests from step 2 yourself, because the gate cannot. Use [the emergency way](#part-10-let-only-the-gate-change-main-task-33) in `phone-approval-gate`, and wherever else a repository has the rule.
 5. **Check that the repaired version is live:**
 
-   - Under **Deployments > View build history**, the newest build succeeded, and shows the newest commit on `main`.
+   - Under **Deployments > View build history**, the newest build succeeded, and shows the newest commit on `main` **(?)**.
    - Under **Deployments**, the active version is the one from that build **(?)**.
    - `<your address>/health` says `not configured`, with the same commit. The deploy has turned `workers.dev` on again. Do not rely on this page alone, because a changed gate could show anything.
 
    **If one of these is not so, stop and tell Claude.** The Health check fails now, because `WEBHOOK_SECRET` is missing. That is expected.
 6. Now replace **every** secret, also one that you already replaced today. Make three new ones, as in Part 1. Make a new key for the App and delete all older ones, as in step 2 of [If the App's key leaks](#if-the-apps-key-leaks). Add all four in Cloudflare, as in Part 4 and [Add the key](#add-the-key). Compare the settings of the type **Text** with Parts 4 and 9.
-7. Put the new `REQUEST_CREDENTIAL` in Claude's connector (Part 6). Choose **Unsuspend** for the App. Do Part 5, steps 1 to 3, and set up this phone again (Part 7).
+7. Put the new `REQUEST_CREDENTIAL` in Claude's connector (Part 6). **Only when more than an hour has passed since you suspended the App,** choose **Unsuspend** for it. Before that, a thief's access token could work again. Do Part 5, steps 1 to 3, and set up this phone again (Part 7).
 8. **Never go back to a version from before step 6.** It has the old secrets, and perhaps the changed code.
 
 ## If the health check fails
@@ -462,5 +462,5 @@ The owner did all the parts for Chrome and for merging from an Android phone, by
 - How a phone opens, copies, and deletes a `.pem` file. We found no official page for it (searched 2026-12-27).
 - How a phone shows GitHub's pages. GitHub's documentation describes a computer.
 - How a phone shows GitHub's **Activity** page. [GitHub's guide](https://docs.github.com/en/repositories/viewing-activity-and-data-for-your-repository/using-the-activity-view-to-see-changes-to-a-repository) (checked 2026-12-28 in its source) describes a computer.
-- How Cloudflare's **Deployments** page shows which build a version came from. That connecting starts no build, and that a merge does, comes from [Cloudflare's guide](https://developers.cloudflare.com/workers/ci-cd/builds/#connect-an-existing-worker) (checked 2026-12-28 in its source). Nobody has tried the steps after a changed gate.
+- How Cloudflare's **Deployments** page shows which build a version came from. Also, whether the build history shows the commit, and whether connecting alone starts a build. [Cloudflare's guide](https://developers.cloudflare.com/workers/ci-cd/builds/#connect-an-existing-worker) (checked 2026-12-28 in its source) says only to push a commit after connecting, to trigger a build. Nobody has tried the steps after a changed gate.
 - Whether deleting a key also ends the access tokens made with it. The steps after a leak assume that it does not.
